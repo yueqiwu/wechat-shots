@@ -290,7 +290,11 @@ def main() -> int:
         after = cdp.js("window.__RT_E2E_BILL.state().selected")
         check("取消勾选后选中数减 1", after == before - 1, f"{before} -> {after}")
 
-        chapter("导出支出 Word")
+        chapter("导出支出 Word（分开导出）")
+        mode_text = cdp.js(
+            "(() => { const el=document.querySelector('.bill-export-mode'); return el ? el.innerText : ''; })()"
+        )
+        check("导出方式选择器存在", "分开导出" in (mode_text or ""), mode_text or "")
         cdp.js("document.querySelector('[data-testid=\"bill-export-expense\"]').click(); true")
         cdp.wait_js(
             "(() => { const s=window.__RT_E2E_BILL.state();"
@@ -301,21 +305,65 @@ def main() -> int:
         if err:
             raise RuntimeError(f"导出支出明细失败：{err}")
         result = cdp.js("window.__RT_E2E_BILL.state().result")
-        log(f"支出导出：{result.get('dir')} files={[(f.get('name'), f.get('count')) for f in result.get('files', [])]}")
-        files = result.get("files") or []
-        check("支出导出 1 个文件", len(files) == 1, str(len(files)))
-        expense = files[0] if files else {}
-        check("支出条数 428（493 - 24 不计收支 - 1 取消勾选 - 40 收入）", expense.get("count") == 428, str(expense.get("count")))
-        check("支出文件存在", bool(expense.get("path")) and os.path.isfile(expense.get("path") or ""))
-        size = os.path.getsize(expense["path"]) if expense.get("path") and os.path.isfile(expense["path"]) else 0
-        check("支出 docx 大于 10KB", size > 10 * 1024, str(size))
-        text = docx_text(expense["path"]) if size else ""
-        check("支出文档包含模板首句「我一共转账」", "我一共转账" in text)
+        log(f"支出分开导出：{result.get('dir')} files={[(f.get('name'), f.get('count')) for f in result.get('files', [])]}")
+        files = [f for f in (result.get("files") or []) if not f.get("skipped")]
+        check("分开导出支出 2 个文件（微信+支付宝）", len(files) == 2, str(len(files)))
+        wechat_doc = next((f for f in files if f.get("platformLabel") == "微信支付"), {})
+        alipay_doc = next((f for f in files if f.get("platformLabel") == "支付宝"), {})
+        check("文件名写明微信支付", "微信支付_支出明细_" in (wechat_doc.get("name") or ""), wechat_doc.get("name") or "")
+        check("文件名写明支付宝", "支付宝_支出明细_" in (alipay_doc.get("name") or ""), alipay_doc.get("name") or "")
+        total_count = sum(int(f.get("count") or 0) for f in files)
+        check("支出合计 428（493 - 24 不计收支 - 1 取消勾选 - 40 收入）", total_count == 428, str(total_count))
+        check("微信支出文档存在", bool(wechat_doc.get("path")) and os.path.isfile(wechat_doc.get("path") or ""))
+        if wechat_doc.get("path") and os.path.isfile(wechat_doc["path"]):
+            wechat_text = docx_text(wechat_doc["path"])
+            check("微信文档不含商品说明", "商品说明" not in wechat_text)
+            check("微信支出文档包含「我一共转账」", "我一共转账" in wechat_text)
+            check("微信支出 docx 大于 10KB", os.path.getsize(wechat_doc["path"]) > 10 * 1024)
+        if alipay_doc.get("path") and os.path.isfile(alipay_doc["path"]):
+            alipay_text = docx_text(alipay_doc["path"])
+            check("支付宝文档包含商品说明", "商品说明：" in alipay_text)
         cdp.js("(() => { const el=document.querySelector('[data-testid=\"bill-result\"]'); if(el) el.scrollIntoView({block:'center'}); return true; })()")
         time.sleep(0.3)
         cdp.shot("13-bill-export-expense.png")
 
-        chapter("导出收入 Word")
+        chapter("切换合并导出并导出支出")
+        switched = cdp.js(
+            "(() => { const items=[...document.querySelectorAll('.segmented-item')];"
+            " const hit=items.find(e=>e.innerText.trim()==='合并导出'); if(!hit) return false; hit.click(); return true; })()"
+        )
+        check("切换到「合并导出」", bool(switched))
+        time.sleep(0.3)
+        cdp.js("document.querySelector('[data-testid=\"bill-export-expense\"]').click(); true")
+        cdp.wait_js(
+            "(() => { const s=window.__RT_E2E_BILL.state();"
+            " return s.resultError || (s.result && s.result.files.some(f=>f.direction==='expense' && f.name.indexOf('合并') >= 0)); })()",
+            240,
+        )
+        err_m = cdp.js("window.__RT_E2E_BILL.state().resultError")
+        if err_m:
+            raise RuntimeError(f"合并导出支出失败：{err_m}")
+        result_m = cdp.js("window.__RT_E2E_BILL.state().result")
+        files_m = [f for f in (result_m.get("files") or []) if not f.get("skipped")]
+        log(f"合并导出支出：{[(f.get('name'), f.get('count')) for f in files_m]}")
+        check("合并导出支出 1 个文件", len(files_m) == 1, str(len(files_m)))
+        merged = files_m[0] if files_m else {}
+        check("合并文件名", "微信支付宝合并_支出明细_" in (merged.get("name") or ""), merged.get("name") or "")
+        check("合并支出条数 428", merged.get("count") == 428, str(merged.get("count")))
+        if merged.get("path") and os.path.isfile(merged["path"]):
+            merged_text = docx_text(merged["path"])
+            check("合并文档含两个说明段", merged_text.count("我一共转账") == 2, str(merged_text.count("我一共转账")))
+            check("合并文档含商品说明（支付宝段）", "商品说明：" in merged_text)
+            check("合并文档含微信段", "我通过微信向对方转账" in merged_text)
+        cdp.shot("13b-bill-export-merge.png")
+        # 切回分开导出，供后续收入导出断言
+        cdp.js(
+            "(() => { const items=[...document.querySelectorAll('.segmented-item')];"
+            " const hit=items.find(e=>e.innerText.trim()==='分开导出'); if(hit) hit.click(); return true; })()"
+        )
+        time.sleep(0.3)
+
+        chapter("导出收入 Word（分开导出）")
         cdp.js("document.querySelector('[data-testid=\"bill-export-income\"]').click(); true")
         cdp.wait_js(
             "(() => { const s=window.__RT_E2E_BILL.state();"
@@ -326,15 +374,106 @@ def main() -> int:
         if err2:
             raise RuntimeError(f"导出收入明细失败：{err2}")
         result2 = cdp.js("window.__RT_E2E_BILL.state().result")
-        files2 = (result2 or {}).get("files") or []
-        income = next((f for f in files2 if f.get("direction") == "income"), None)
-        log(f"收入导出：{[(f.get('name'), f.get('count')) for f in files2]}")
-        check("收入导出文件存在", bool(income) and os.path.isfile(income.get("path") or ""))
-        check("收入条数 40", bool(income) and income.get("count") == 40, str(income.get("count") if income else None))
-        if income:
-            text2 = docx_text(income["path"])
-            check("收入文档包含模板首句「我一共收到」", "我一共收到" in text2)
+        files2 = [f for f in ((result2 or {}).get("files") or []) if not f.get("skipped")]
+        log(f"收入分开导出：{[(f.get('name'), f.get('count')) for f in files2]}")
+        check("分开导出收入 2 个文件（微信+支付宝）", len(files2) == 2, str(len(files2)))
+        income_total = sum(int(f.get("count") or 0) for f in files2)
+        check("收入合计 40", income_total == 40, str(income_total))
+        for f in files2:
+            if f.get("path") and os.path.isfile(f["path"]):
+                text2 = docx_text(f["path"])
+                check(f"收入文档 {f.get('platformLabel')} 含「我一共收到」", "我一共收到" in text2)
+                if f.get("platformLabel") == "微信支付":
+                    check("微信收入文档不含商品说明", "商品说明" not in text2)
         cdp.shot("14-bill-export-income.png")
+
+        chapter("按住左键拖动批量勾选")
+        cdp.js("(() => { const el=document.querySelector('.bill-row'); if(el) el.scrollIntoView({block:'center'}); return true; })()")
+        time.sleep(0.3)
+        coords = cdp.js(
+            "(() => { const rows=[...document.querySelectorAll('.bill-row:not(.bill-row-other)')].slice(0,5);"
+            " return rows.map(el=>{const r=el.getBoundingClientRect(); return {x:r.left+30, y:r.top+r.height/2};}); })()"
+        )
+        check("可定位 5 行明细用于拖动", isinstance(coords, list) and len(coords) >= 3, str(len(coords) if coords else 0))
+        if isinstance(coords, list) and len(coords) >= 3:
+            first_row, third_row = coords[0], coords[2]
+            before_sel = cdp.js("window.__RT_E2E_BILL.state().selected")
+            cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": first_row["x"], "y": first_row["y"], "button": "left", "buttons": 1, "clickCount": 1})
+            for i in range(1, 7):
+                t = i / 6.0
+                cdp.send("Input.dispatchMouseEvent", {
+                    "type": "mouseMoved",
+                    "x": first_row["x"] + (third_row["x"] - first_row["x"]) * t,
+                    "y": first_row["y"] + (third_row["y"] - first_row["y"]) * t,
+                    "button": "left",
+                    "buttons": 1,
+                })
+                time.sleep(0.05)
+            cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": third_row["x"], "y": third_row["y"], "button": "left", "buttons": 0, "clickCount": 1})
+            time.sleep(0.4)
+            after_sel = cdp.js("window.__RT_E2E_BILL.state().selected")
+            changed = cdp.js(
+                "(() => { const rows=[...document.querySelectorAll('.bill-row:not(.bill-row-other)')].slice(0,5);"
+                " const un=rows.filter(r=>!r.classList.contains('bill-row-checked')).length; return {un, total: rows.length}; })()"
+            )
+            check("拖动后出现批量切换", after_sel != before_sel and abs(after_sel - before_sel) >= 2, f"{before_sel} -> {after_sel} {changed}")
+            cdp.js("(() => { const b=document.querySelector('[data-testid=\"bill-select-all\"]'); if(b) b.click(); return true; })()")
+            time.sleep(0.3)
+        cdp.shot("16-bill-drag-select.png")
+
+        chapter("模板置顶与在线编辑")
+        top_ok = cdp.js(
+            "(() => { const tpl=document.querySelector('[data-testid=\"bill-template\"]');"
+            " const page=document.querySelector('.bill-page'); if(!tpl||!page) return false;"
+            " const idx=[...page.children].indexOf(tpl); return idx >= 1 && idx <= 2; })()"
+        )
+        check("自定义模板区在页面最上方", bool(top_ok))
+        cdp.js("(() => { const b=document.querySelector('[data-testid=\"bill-template\"] .collapse-head'); if(b) b.click(); return true; })()")
+        time.sleep(0.3)
+        check("支出模板有「在线编辑」按钮", bool(cdp.js("!!document.querySelector('[data-testid=\"bill-template-edit-expense\"]')")))
+        cdp.js("document.querySelector('[data-testid=\"bill-template-edit-expense\"]').click(); true")
+        cdp.wait_js("!!document.querySelector('[data-testid=\"bill-template-editor\"]')", 20)
+        prefill = cdp.js("document.querySelector('[data-testid=\"bill-template-editor\"]').value") or ""
+        check("在线编辑器预填模板文本", "{{序号}}" in prefill and "商品说明" in prefill)
+        custom_text = (
+            "测试说明：共 {{笔数}} 笔，合计 {{总金额}} 元。\n"
+            "{{序号}}、{{时间}}，我通过{{平台简称}}向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}。\n"
+            "{{序号}}、{{时间}}，我通过{{平台简称}}向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}，商品说明：{{商品说明}}。"
+        )
+        cdp.js(
+            "(() => { const el=document.querySelector('[data-testid=\"bill-template-editor\"]');"
+            " el.value=%s; el.dispatchEvent(new Event('input',{bubbles:true})); return true; })()"
+            % json.dumps(custom_text)
+        )
+        cdp.shot("17-bill-template-editor.png")
+        cdp.js("(() => { const btn=[...document.querySelectorAll('.dialog-foot .btn')].find(b=>b.innerText.includes('保存模板')); if(!btn) return false; btn.click(); return true; })()")
+        cdp.wait_js("!document.querySelector('[data-testid=\"bill-template-editor\"]')", 30)
+        time.sleep(0.6)
+        tpl_text = cdp.js("(() => { const el=document.querySelector('[data-testid=\"bill-template\"]'); return el ? el.innerText : ''; })()") or ""
+        check("保存后显示自定义模板", "自定义模板" in tpl_text)
+        cdp.js("(() => { const items=[...document.querySelectorAll('.segmented-item')]; const hit=items.find(e=>e.innerText.trim()==='分开导出'); if(hit) hit.click(); return true; })()")
+        time.sleep(0.3)
+        cdp.js("document.querySelector('[data-testid=\"bill-export-expense\"]').click(); true")
+        cdp.wait_js(
+            "(() => { const s=window.__RT_E2E_BILL.state();"
+            " return s.resultError || (s.result && s.result.files.some(f=>f.direction==='expense')); })()",
+            240,
+        )
+        err_tpl = cdp.js("window.__RT_E2E_BILL.state().resultError")
+        if err_tpl:
+            raise RuntimeError(f"自定义模板导出失败：{err_tpl}")
+        res_tpl = cdp.js("window.__RT_E2E_BILL.state().result") or {}
+        files_tpl = [f for f in (res_tpl.get("files") or []) if not f.get("skipped")]
+        check("自定义模板可正常导出", len(files_tpl) >= 1, str(len(files_tpl)))
+        if files_tpl and files_tpl[0].get("path") and os.path.isfile(files_tpl[0]["path"]):
+            custom_doc = docx_text(files_tpl[0]["path"])
+            check("自定义模板文案生效", "测试说明：共" in custom_doc)
+        cdp.js(
+            "fetch('/api/bill.template.reset',{method:'POST',headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({direction:'expense'})}).then(r=>r.json()).catch(()=>{})"
+        )
+        time.sleep(1.0)
+        cdp.shot("18-bill-template-saved.png")
 
         chapter("模板区与清空按钮存在")
         has_template = cdp.js("!!document.querySelector('[data-testid=\"bill-template\"]')")

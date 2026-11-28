@@ -123,3 +123,48 @@ test('检测到的裁剪框 + planMaster：主图高度≈内容长图（按原�
   assert.equal(plan.cuts[plan.cuts.length - 1], plan.masterH);
   for (let i = 1; i < plan.cuts.length; i++) assert.ok(plan.cuts[i] > plan.cuts[i - 1]);
 });
+
+test('detectCropFromShots：状态栏时钟/电量变化时仍能裁掉整条状态栏+标题栏', () => {
+  // 状态栏行里有一块会变化的「时钟/电量」区域（约 20% 宽），其余像素不变；
+  // 旧实现按「行平均绝对差」会从时钟行开始算内容，导致状态栏+标题栏在长图里重复出现。
+  const W2 = 144;
+  const viewH = 320;
+  const statusH = 16; // 状态栏
+  const titleH = 24; // 标题栏
+  const topBar = statusH + titleH;
+  const botBar = 32;
+  const contentH = viewH - topBar - botBar;
+  const count = 4;
+  const step = Math.round(contentH * 0.7);
+  const strip = synthStrip((count - 1) * step + contentH, W2);
+  const frames = [];
+  for (let k = 0; k < count; k++) {
+    const gray = new Uint8Array(W2 * viewH);
+    // 状态栏：浅色底 + 变化的小块（模拟时钟数字变化，约占整行 7% 宽）
+    gray.fill(235, 0, statusH * W2);
+    let seed = 0xabc000 + k * 7919;
+    for (let y = 3; y < statusH - 3; y++) {
+      for (let x = 8; x < 8 + 10; x++) {
+        seed = (seed * 1103515245 + 12345) >>> 0;
+        gray[y * W2 + x] = (seed >>> 24) & 0xff;
+      }
+    }
+    // 标题栏：完全固定的浅灰条
+    gray.fill(210, statusH * W2, topBar * W2);
+    // 滚动内容
+    gray.set(strip.slice(k * step * W2, (k * step + contentH) * W2), topBar * W2);
+    // 底部固定栏
+    gray.fill(240, (viewH - botBar) * W2, viewH * W2);
+    frames.push({ gray, width: W2, height: viewH });
+  }
+  const pxH = 2400;
+  const crop = detectCropFromShots(frames.map((f) => ({ ...f, pxWidth: 1080, pxHeight: pxH })));
+  assert.ok(crop, '应检测到固定栏');
+  const scale = pxH / viewH;
+  assert.ok(
+    Math.abs(crop.topPx - topBar * scale) <= 4,
+    `topPx=${crop.topPx} 应≈${(topBar * scale).toFixed(1)}（状态栏+标题栏都要裁掉）`,
+  );
+  assert.ok(Math.abs(crop.botPx - (viewH - botBar) * scale) <= 4, `botPx=${crop.botPx}`);
+  assert.ok(crop.contentRows >= contentH - 4, `contentRows=${crop.contentRows}`);
+});

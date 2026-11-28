@@ -44,6 +44,7 @@ export async function mount(wrapper, ctx) {
     data: null,
     error: '',
     filter: 'all',
+    mode: 'split',       // 'split' 分开导出 | 'merge' 合并导出
     query: '',
     selected: new Set(),
     busy: false,
@@ -238,7 +239,86 @@ export async function mount(wrapper, ctx) {
     render();
   }
 
-  /* ---------------------- 导出 ---------------------- */
+  /* 按住鼠标左键上下拖动，批量勾选 / 取消勾选 */
+  let dragState = null;
+  let dragList = null;
+  let suppressClickUntil = 0;
+
+  function rowFromPoint(x, y) {
+    const node = document.elementFromPoint(x, y);
+    return node && node.closest ? node.closest('.bill-row') : null;
+  }
+
+  function rowFromRowEl(rowEl) {
+    if (!rowEl) return null;
+    const id = rowEl.getAttribute('data-id');
+    if (id == null) return null;
+    return rows().find((row) => String(row.id) === String(id)) || null;
+  }
+
+  function paintRow(rowEl, row, checked) {
+    if (!rowEl || !row || row.direction === 'other') return false;
+    if (state.selected.has(row.id) === checked) return false;
+    if (checked) state.selected.add(row.id);
+    else state.selected.delete(row.id);
+    rowEl.classList.toggle('bill-row-checked', checked);
+    const box = rowEl.querySelector('input.bill-check');
+    if (box) box.checked = checked;
+    return true;
+  }
+
+  function attachDragSelect(listEl) {
+    listEl.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      const rowEl = event.target && event.target.closest ? event.target.closest('.bill-row') : null;
+      if (!rowEl || rowEl.classList.contains('bill-row-other')) return;
+      const row = rowFromRowEl(rowEl);
+      if (!row) return;
+      event.preventDefault();
+      dragList = listEl;
+      dragState = { want: !state.selected.has(row.id), started: false, startRowEl: rowEl, startRow: row };
+    }, true);
+
+    listEl.addEventListener('click', (event) => {
+      if (Date.now() < suppressClickUntil) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }, true);
+  }
+
+  function handleDragMove(event) {
+    if (!dragState || !dragList) return;
+    const rowEl = rowFromPoint(event.clientX, event.clientY);
+    if (!rowEl) return;
+    if (!dragState.started) {
+      dragState.started = true;
+      dragList.classList.add('bill-dragging');
+      if (paintRow(dragState.startRowEl, dragState.startRow, dragState.want)) {
+        updateCounterBar();
+        updateExportButtons();
+      }
+    }
+    const row = rowFromRowEl(rowEl);
+    if (!row || row.direction === 'other') return;
+    if (paintRow(rowEl, row, dragState.want)) {
+      updateCounterBar();
+      updateExportButtons();
+    }
+  }
+
+  function handleDragEnd() {
+    if (!dragState) return;
+    const started = dragState.started;
+    if (dragList) dragList.classList.remove('bill-dragging');
+    dragState = null;
+    dragList = null;
+    if (started) suppressClickUntil = Date.now() + 380;
+  }
+
+  document.addEventListener('mousemove', handleDragMove);
+  document.addEventListener('mouseup', handleDragEnd);
+
   async function exportDocuments(directions) {
     if (state.busy || state.exporting) return;
     if (!hasData()) {
@@ -260,6 +340,7 @@ export async function mount(wrapper, ctx) {
       const data = await api('bill.export', {
         directions: chosen,
         excludeIds,
+        mode: state.mode,
         ...(E2E_MODE ? { noOpen: true } : {}),
       });
       state.result = data;
@@ -282,6 +363,60 @@ export async function mount(wrapper, ctx) {
   function templateMeta(direction) {
     const templates = (state.data && state.data.templates) || {};
     return templates[direction] || { builtin: true, custom: false, updatedAt: '' };
+  }
+
+  async function openTemplateEditor(direction) {
+    const label = direction === 'income' ? '收入模板' : '支出模板';
+    let data;
+    try {
+      data = await api('bill.template.text', { direction });
+    } catch (error) {
+      return;
+    }
+    const textarea = h('textarea', {
+      class: 'bill-template-editor',
+      spellcheck: 'false',
+      rows: '10',
+      'data-testid': 'bill-template-editor',
+    });
+    textarea.value = data.text || '';
+    const placeholders = (data.placeholders || (state.data && state.data.placeholders) || []);
+    const body = h('div', { class: 'bill-template-editor-wrap' },
+      h('div', { class: 'bill-template-editor-hint' },
+        '一行一段：第一行是说明，后面每行是一条明细；含 ',
+        h('code', {}, '{{序号}}'),
+        ' 的行会按每条明细重复，其余行只出现一次。'),
+      textarea,
+      h('div', { class: 'bill-template-editor-ph' },
+        h('span', {}, '可用占位符：'),
+        h('span', { class: 'bill-template-editor-codes' }, placeholders.join('  '))),
+      h('div', { class: 'bill-template-editor-hint' },
+        '两行明细：含 ',
+        h('code', {}, '{{商品说明}}'),
+        ' 的行用于支付宝，不含的那行用于微信。'));
+    ui.dialog({
+      title: '在线编辑' + label,
+      wide: true,
+      body,
+      actions: [
+        { label: '取消' },
+        {
+          label: '保存模板',
+          variant: 'primary',
+          onClick: async () => {
+            const saved = await api('bill.template.save_text', {
+              direction,
+              text: textarea.value || '',
+            });
+            if (saved && saved.state) applyState(saved.state, { resetSelection: false });
+            render();
+            ui.toast((direction === 'income' ? '收入' : '支出') + '模板已保存', 'success');
+            return true;
+          },
+        },
+      ],
+    });
+    setTimeout(() => textarea.focus(), 80);
   }
 
   async function downloadTemplate(direction) {
@@ -452,7 +587,7 @@ export async function mount(wrapper, ctx) {
     ['expense', 'income'].forEach((direction) => {
       const count = selectedIds(direction).length;
       const counter = wrapper.querySelector(`[data-bill-export-count="${direction}"]`);
-      if (counter) counter.textContent = count + ' 条';
+      if (counter) counter.textContent = exportCountLabel(direction);
       const btn = wrapper.querySelector(`[data-testid="bill-export-${direction}"]`);
       if (btn) btn.disabled = state.busy || Boolean(state.exporting) || !count;
     });
@@ -472,6 +607,7 @@ export async function mount(wrapper, ctx) {
       return list;
     }
     shown.forEach((row) => list.appendChild(billRow(row)));
+    attachDragSelect(list);
     if (all.length > shown.length) {
       list.appendChild(h('div', { class: 'bill-more' }, `还有 ${all.length - shown.length} 条未显示，请用搜索或筛选缩小范围。`));
     }
@@ -516,7 +652,7 @@ export async function mount(wrapper, ctx) {
     });
     return ui.sectionCard({
       title: '预览与筛选',
-      desc: '默认全部勾选，取消勾选的明细不会出现在导出的文档里。',
+      desc: '默认全部勾选，取消勾选的明细不会出现在导出的文档里；按住鼠标左键上下拖动可批量勾选 / 取消。',
       icon: 'scan',
       children: [
         h('div', { class: 'bill-toolbar' },
@@ -539,27 +675,50 @@ export async function mount(wrapper, ctx) {
     });
   }
 
+  const platformShort = (platform) => (String(platform || '').includes('微信') ? '微信' : '支付宝');
+
+  function countByPlatform(direction) {
+    const counts = {};
+    for (const row of rows()) {
+      if (!state.selected.has(row.id) || row.direction !== direction) continue;
+      const key = platformShort(row.platform);
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    return counts;
+  }
+
+  function exportCountLabel(direction) {
+    const total = selectedIds(direction).length;
+    if (!total) return '0 条';
+    if (state.mode === 'split') {
+      const counts = countByPlatform(direction);
+      const parts = Object.keys(counts).filter((key) => counts[key] > 0).map((key) => key + ' ' + counts[key]);
+      if (parts.length) return parts.join(' + ') + ' 条';
+    }
+    return total + ' 条';
+  }
+
   function exportCard() {
     if (!hasData()) return null;
     const expenseCount = selectedIds('expense').length;
     const incomeCount = selectedIds('income').length;
+    const splitMode = state.mode === 'split';
     const exportButton = (direction, label, iconName) => {
       const btn = ui.button({
-        label: (label + '（') ,
+        label: label + '（',
         icon: iconName,
-        variant: 'primary',
+        variant: direction === 'expense' ? 'primary' : 'default',
         disabled: state.busy || Boolean(state.exporting) || !selectedIds(direction).length,
         onClick: () => exportDocuments([direction]),
       });
-      if (!selectedIds(direction).length) btn.disabled = true;
-      const count = h('span', { class: 'bill-btn-count', 'data-bill-export-count': direction }, (selectedIds(direction).length || 0) + ' 条');
+      const count = h('span', { class: 'bill-btn-count', 'data-bill-export-count': direction }, exportCountLabel(direction));
       btn.appendChild(count);
       btn.appendChild(h('span', {}, '）'));
       btn.setAttribute('data-testid', 'bill-export-' + direction);
       return btn;
     };
     const bothBtn = ui.button({
-      label: '导出两份 Word',
+      label: '导出支出 + 收入',
       icon: 'save',
       variant: 'default',
       disabled: !expenseCount && !incomeCount,
@@ -567,16 +726,34 @@ export async function mount(wrapper, ctx) {
     });
     bothBtn.setAttribute('data-bill-export-both', '');
     bothBtn.setAttribute('data-testid', 'bill-export-both');
+    const modeSegmented = ui.segmented({
+      items: [{ value: 'split', label: '分开导出' }, { value: 'merge', label: '合并导出' }],
+      value: state.mode,
+      small: true,
+      onChange: (value) => {
+        if (state.mode === value) return;
+        state.mode = value;
+        state.result = null;
+        state.resultError = '';
+        render();
+      },
+    });
+    const hint = splitMode
+      ? '分开导出：微信支付、支付宝各生成一个文档，文件名写明平台（如 微信支付_支出明细_时间.docx）。'
+      : '合并导出：同一方向合成一个 Word，文档内按支付宝、微信分段并各自合计；文件名形如 微信支付宝合并_支出明细_时间.docx。';
     return ui.sectionCard({
       title: '导出 Word',
-      desc: '收入与支出分开导出，文件名自动带上导出时间；导出后可直接打开所在文件夹。',
+      desc: '按勾选的明细生成文档，文件名自动带上导出时间；导出后可直接打开所在文件夹。',
       icon: 'save',
       children: [
+        h('div', { class: 'bill-export-mode' },
+          h('span', { class: 'bill-export-mode-label' }, '导出方式'),
+          modeSegmented),
         h('div', { class: 'bill-export-actions' },
           exportButton('expense', '导出支出明细', 'monitor'),
           exportButton('income', '导出收入明细', 'monitor'),
           bothBtn),
-        h('div', { class: 'bill-export-hint' }, '提示：文档内容按模板生成，收入、支出各一个 Word 文件。'),
+        h('div', { class: 'bill-export-hint' }, hint),
         state.resultError ? ui.banner({ kind: 'danger', title: '导出失败', message: state.resultError }) : null,
         state.result ? resultCard() : null,
       ],
@@ -591,7 +768,7 @@ export async function mount(wrapper, ctx) {
         h('span', { class: 'bill-result-icon' }, icon('file', 18)),
         h('span', { class: 'bill-result-text' },
           h('span', { class: 'bill-result-name' }, file.name || ''),
-          h('span', { class: 'bill-result-sub' }, `${file.label || ''} · ${file.count || 0} 条 · ¥${file.amount || '0.00'}`)),
+          h('span', { class: 'bill-result-sub' }, `${file.platformLabel || file.label || ''} · ${file.count || 0} 条 · ¥${file.amount || '0.00'}`)),
         ui.button({ label: '打开', icon: 'external', variant: 'ghost', size: 'sm', onClick: () => openFolder(result.dir) }))));
     return h('div', { class: 'bill-result' },
       h('div', { class: 'bill-result-head' },
@@ -618,6 +795,11 @@ export async function mount(wrapper, ctx) {
           h('span', { class: 'bill-template-desc' },
             meta.custom ? '自定义模板' + (meta.updatedAt ? ' · ' + meta.updatedAt : '') : '默认模板')),
         h('span', { class: 'bill-template-actions' },
+          (() => {
+            const btn = ui.button({ label: '在线编辑', icon: 'doc', variant: 'ghost', size: 'sm', disabled: state.busy, onClick: () => openTemplateEditor(direction) });
+            btn.setAttribute('data-testid', 'bill-template-edit-' + direction);
+            return btn;
+          })(),
           ui.button({ label: '下载模板', icon: 'save', variant: 'ghost', size: 'sm', onClick: () => downloadTemplate(direction) }),
           ui.button({ label: meta.custom ? '更换' : '上传', icon: 'plus', variant: 'ghost', size: 'sm', disabled: state.busy, onClick: () => uploadInput.click() }),
           meta.custom
@@ -631,10 +813,12 @@ export async function mount(wrapper, ctx) {
       h('div', { class: 'bill-template-tip' },
         h('span', {}, '模板里含 '),
         h('code', {}, '{{序号}}'),
-        h('span', {}, ' 的段落会按每条明细重复，其余段落只出现一次。可用 Word 修改下载的模板后重新上传，字体、字号、页边距都会保留。')));
+        h('span', {}, ' 的段落会按每条明细重复，其余段落只出现一次。默认模板有两行明细：含 '),
+        h('code', {}, '{{商品说明}}'),
+        h('span', {}, ' 的那行用于支付宝，不含的那行用于微信。在线编辑丢掉了 Word 里的字体设置（会按默认排版生成），想保留排版请下载模板改完再上传。')));
     const collapse = ui.collapsible({
       title: '自定义模板',
-      desc: '想换说法或改排版？下载默认模板，用 Word 改完再上传即可。',
+      desc: '想换说法或改排版？可以直接在线编辑，也可以下载模板用 Word 改完再上传。',
       icon: 'file',
       open: state.templateOpen,
       children: [body],
@@ -656,13 +840,13 @@ export async function mount(wrapper, ctx) {
           actions: [ui.button({ label: '重试', variant: 'default', size: 'sm', onClick: () => refresh({}) })],
         }));
       }
+      const tpl = templateCard();
+      if (tpl) body.appendChild(tpl);
       body.appendChild(importCard());
       if (hasData()) {
         const exp = exportCard();
         if (exp) body.appendChild(exp);
         body.appendChild(previewCard());
-        const tpl = templateCard();
-        if (tpl) body.appendChild(tpl);
       } else if (!state.loading) {
         body.appendChild(ui.emptyState({
           icon: 'file',
@@ -685,6 +869,7 @@ export async function mount(wrapper, ctx) {
         other: rows().filter((row) => row.direction === 'other').length,
         visible: visibleRows().length,
         hasData: hasData(),
+        mode: state.mode,
         result: state.result,
         resultError: state.resultError,
         exporting: state.exporting,
@@ -694,6 +879,8 @@ export async function mount(wrapper, ctx) {
   }
   return () => {
     disposed = true;
+    document.removeEventListener('mousemove', handleDragMove);
+    document.removeEventListener('mouseup', handleDragEnd);
     if (window.__RT_E2E_BILL) window.__RT_E2E_BILL = null;
   };
 }

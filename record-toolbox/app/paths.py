@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 
 APP_NAME = "笔录工具箱"
 APP_ID = "RecordToolbox"
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 
 
 def is_frozen() -> bool:
@@ -42,6 +43,45 @@ def sessions_dir() -> str:
     path = os.path.join(data_dir(), "sessions")
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def open_in_explorer(path: str, select: str | None = None) -> bool:
+    """打开目录/文件所在位置。
+
+    Windows 资源管理器不会主动刷新已打开窗口，直接 os.startfile 目录时新文件
+    往往要手动按 F5 才出现；这里优先用 /select 打开（顺带刷新视图），
+    并调用 SHChangeNotify 通知外壳目录已更新。
+    """
+    if not path:
+        return False
+    target = os.path.abspath(path)
+    try:
+        if select and os.path.isfile(select):
+            target = os.path.abspath(select)
+        elif os.path.isdir(target):
+            first = ""
+            try:
+                with os.scandir(target) as entries:
+                    for entry in entries:
+                        if entry.is_file():
+                            first = entry.path
+                            break
+            except OSError:
+                first = ""
+            if first:
+                target = first
+        if os.path.isfile(target):
+            subprocess.Popen(["explorer.exe", "/select,%s" % target])
+        else:
+            subprocess.Popen(["explorer.exe", target])
+        return True
+    except OSError:
+        pass
+    try:
+        os.startfile(target)  # type: ignore[attr-defined]
+        return True
+    except OSError:
+        return False
 
 
 def bundled_adb_candidates() -> list[str]:

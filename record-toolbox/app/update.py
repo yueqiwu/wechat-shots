@@ -4,7 +4,9 @@
 下载 zip 并校验大小/sha256 → 解压到 data_dir/update/staging →
 生成 updater 批处理（等待当前进程退出 → robocopy 覆盖安装目录 → 重新启动）。
 
-只有在 PyInstaller 打包后的 exe 里才会真正执行替换；源码运行时返回错误提示。
+下载安装全程在后台线程执行，`apply()` 立即返回；前端轮询 `STATE`（HTTP 接口
+`update.state`）展示下载进度。只有在 PyInstaller 打包后的 exe 里才会真正执行
+替换；源码运行时返回错误提示。
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -27,12 +29,60 @@ log = logging.getLogger("record_toolbox.update")
 
 DEFAULT_MANIFEST_URL = "https://qipaclub.top/wechat-shots-app/record-toolbox-version.json"
 
-# 供前端轮询的下载/安装状态
-STATE: dict = {"phase": "idle", "percent": 0, "message": ""}
+# 供前端轮询的下载/安装状态（api.py 的 update.state 直接返回该字典）。
+# 注意：键集合固定不变（仅在原键上赋值），这样 HTTP 线程读取时不需要额外拷贝。
+STATE: dict = {
+    "phase": "idle",       # idle|checking|downloading|verifying|extracting|restarting|error|up_to_date
+    "percent": 0,          # 0..100；总大小未知时为 None（前端显示不确定进度）
+    "downloaded": 0,       # 已下载字节
+    "total": 0,            # 预期总字节（0 表示未知）
+    "version": "",         # 目标版本号
+    "message": "",         # 当前中文进度文案
+    "error": "",           # phase=error 时的中文错误信息
+}
+
+# 这些阶段表示已有更新任务在跑：并发调用 apply 时直接拒绝，避免两个线程同时下载/替换。
+_ACTIVE_PHASES = ("checking", "downloading", "verifying", "extracting", "restarting")
+
+_DOWNLOAD_CHUNK = 64 * 1024
+_RESTART_DELAY = 1.5
+
+# ---- 测试钩子（正常运行不需要设置）------------------------------------------
+# 源码模式下没有真实安装目录；测试用 _INSTALL_ROOT_OVERRIDE 指向临时目录。
+_INSTALL_ROOT_OVERRIDE: str | None = None
+# 替换 os._exit(0)，测试用它避免真的结束自己的进程。
+_EXIT_HOOK = None
+
+_lock = threading.Lock()
+_worker: threading.Thread | None = None
 
 
-def _set_state(phase: str, percent: int = 0, message: str = "") -> None:
-    STATE.update(phase=phase, percent=int(percent), message=message)
+def _set_state(
+    phase: str,
+    percent: int | None = 0,
+    message: str = "",
+    *,
+    downloaded: int | None = None,
+    total: int | None = None,
+    version: str | None = None,
+    error: str | None = None,
+) -> None:
+    """更新进度状态；只允许写 STATE 里已有的键。"""
+    STATE["phase"] = phase
+    STATE["percent"] = None if percent is None else max(0, min(100, int(percent)))
+    STATE["message"] = message
+    if downloaded is not None:
+        STATE["downloaded"] = int(downloaded)
+    if total is not None:
+        STATE["total"] = int(total)
+    if version is not None:
+        STATE["version"] = str(version)
+    STATE["error"] = error if error is not None else (message if phase == "error" else "")
+
+
+def _reset_state() -> None:
+    """清空进度（内部 / 测试用）。"""
+    _set_state("idle", 0, "", downloaded=0, total=0, version="", error="")
 
 
 def _version_tuple(version: str) -> tuple:
@@ -82,32 +132,70 @@ def check(manifest_url: str | None = None, timeout: float = 8.0) -> dict:
     }
 
 
-def _download(url: str, target: str, expected_size: int = 0, expected_sha256: str = "") -> None:
-    _set_state("download", 0, "正在下载新版本…")
+def _download(
+    url: str,
+    target: str,
+    expected_size: int = 0,
+    expected_sha256: str = "",
+    version: str = "",
+) -> dict:
+    """流式下载 zip：按 64KB 分块边写文件边算 sha256，同时更新 STATE 进度。
+
+    返回 {downloaded, total, sha256}；大小不符时抛中文 RuntimeError。
+    sha256 的比对放在调用方（见 _apply_worker 的 verifying 阶段）。
+    """
     request = urllib.request.Request(
         url, headers={"User-Agent": f"RecordToolbox/{paths.VERSION}"}
     )
     digest = hashlib.sha256()
     got = 0
+    # total 优先取 manifest.size，其次 Content-Length；都没有时 percent 用 None。
+    total = int(expected_size or 0)
+    _set_state(
+        "downloading",
+        None if not total else 0,
+        "正在下载新版本…",
+        downloaded=0,
+        total=total,
+        version=version,
+    )
     with urllib.request.urlopen(request, timeout=60) as response, open(target, "wb") as fh:
-        total = int(response.headers.get("Content-Length") or expected_size or 0)
+        if not total:
+            total = int(response.headers.get("Content-Length") or 0)
+            _set_state(
+                "downloading",
+                None if not total else 0,
+                "正在下载新版本…",
+                total=total,
+                version=version,
+            )
         while True:
-            chunk = response.read(512 * 1024)
+            chunk = response.read(_DOWNLOAD_CHUNK)
             if not chunk:
                 break
             fh.write(chunk)
             digest.update(chunk)
             got += len(chunk)
-            if total:
-                _set_state("download", min(99, int(got * 100 / total)), "正在下载新版本…")
+            percent = min(99, int(got * 100 / total)) if total else None
+            _set_state(
+                "downloading",
+                percent,
+                "正在下载新版本…",
+                downloaded=got,
+                total=total,
+                version=version,
+            )
+    if not total:
+        total = got
     if expected_size and got != expected_size:
         raise RuntimeError(f"下载大小不符（{got}/{expected_size}），请稍后重试")
-    if expected_sha256 and digest.hexdigest() != expected_sha256:
-        raise RuntimeError("新版本文件校验失败（sha256 不一致），请稍后重试")
+    return {"downloaded": got, "total": total, "sha256": digest.hexdigest()}
 
 
 def _install_root() -> str:
     """当前安装目录（exe 所在目录）；源码运行返回空字符串。"""
+    if _INSTALL_ROOT_OVERRIDE:
+        return os.path.abspath(_INSTALL_ROOT_OVERRIDE)
     if not paths.is_frozen():
         return ""
     return os.path.dirname(os.path.abspath(sys.executable))
@@ -117,7 +205,7 @@ def _extract_staging(zip_path: str, dest: str) -> str:
     if os.path.isdir(dest):
         shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest, exist_ok=True)
-    _set_state("extract", 100, "正在解压新版本…")
+    _set_state("extracting", 100, "正在替换文件…")
     with zipfile.ZipFile(zip_path) as archive:
         archive.extractall(dest)
     exe_name = os.path.basename(sys.executable)
@@ -194,60 +282,167 @@ try {{
     return script_path
 
 
+def _launch_updater(script_path: str, update_dir: str) -> None:
+    """启动 PowerShell 更新脚本（等旧进程退出后覆盖文件并重启 exe）。"""
+    # 注意：不要用 DETACHED_PROCESS——实测 powershell.exe 在无控制台模式下
+    # 会直接退出、根本不执行 -File 脚本（自动更新静默失效）。CREATE_NO_WINDOW
+    # 既能让控制台程序隐藏运行，又能在主进程退出后继续执行。
+    flags = 0
+    if os.name == "nt":
+        flags = 0x08000000  # CREATE_NO_WINDOW
+    subprocess.Popen(  # noqa: S603
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script_path,
+        ],
+        cwd=update_dir,
+        creationflags=flags,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+
+
+def _exit_process() -> None:
+    hook = _EXIT_HOOK
+    if hook is not None:
+        hook()
+        return
+    os._exit(0)
+
+
+def _schedule_exit(delay: float | None = None) -> threading.Timer:
+    """给更新脚本留出启动时间后退出旧进程（单独函数便于测试替换）。"""
+    timer = threading.Timer(_RESTART_DELAY if delay is None else delay, _exit_process)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def _friendly_error(exc: BaseException) -> str:
+    """把后台线程异常翻译成面向用户的中文错误。"""
+    if isinstance(exc, RuntimeError):
+        return str(exc) or "更新失败，请稍后重试"
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"下载新版本失败（服务器返回 {exc.code}），请稍后重试"
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", "") or exc
+        return f"下载新版本失败：{reason}，请检查网络后重试"
+    if isinstance(exc, zipfile.BadZipFile):
+        return "更新包已损坏，请稍后重试"
+    if isinstance(exc, TimeoutError):
+        return "下载新版本超时，请检查网络后重试"
+    if isinstance(exc, OSError):
+        return f"下载新版本失败：{exc}，请稍后重试"
+    return f"更新失败：{exc}，请稍后重试"
+
+
+def _apply_worker(latest: dict, zip_url: str, install_root: str) -> None:
+    """后台执行：下载 → 校验 → 解压 → 写 ps1 → 启动更新脚本 → 退出旧进程。
+
+    任何异常都转成 phase=error，绝不向外抛（线程异常会静默丢失）。
+    """
+    global _worker
+    version = str(latest.get("version") or "")
+    update_dir = os.path.join(paths.data_dir(), "update")
+    zip_path = os.path.join(update_dir, f"toolbox-{version}.zip")
+    try:
+        os.makedirs(update_dir, exist_ok=True)
+        info = _download(
+            zip_url,
+            zip_path,
+            latest.get("size") or 0,
+            latest.get("sha256") or "",
+            version,
+        )
+        expected_sha256 = str(latest.get("sha256") or "").lower()
+        _set_state(
+            "verifying",
+            100,
+            "正在校验文件…",
+            downloaded=info["downloaded"],
+            total=info["total"],
+            version=version,
+        )
+        if expected_sha256 and info["sha256"] != expected_sha256:
+            raise RuntimeError("新版本文件校验失败（sha256 不一致），请稍后重试")
+        staging = _extract_staging(zip_path, os.path.join(update_dir, "staging"))
+        _set_state("extracting", 100, "正在替换文件…", version=version)
+        script_path = _write_updater(staging, install_root, os.getpid())
+        _launch_updater(script_path, update_dir)
+        log.info("已启动更新脚本 %s，当前进程即将退出", script_path)
+        _set_state("restarting", 100, "正在重启，请稍候…", version=version)
+        _schedule_exit()
+    except Exception as exc:  # noqa: BLE001 - 后台线程必须兜住所有异常
+        log.warning("自动更新失败：%s", exc)
+        message = _friendly_error(exc)
+        percent = STATE.get("percent")
+        _set_state(
+            "error",
+            0 if percent is None else percent,
+            message,
+            error=message,
+        )
+    finally:
+        with _lock:
+            _worker = None
+
+
 def apply(manifest_url: str | None = None) -> dict:
-    """下载并安装更新，然后重启应用（当前进程会退出）。"""
+    """检查更新并在后台下载安装；立即返回，进度通过 STATE / update.state 查询。"""
+    global _worker
     install_root = _install_root()
     if not install_root:
         return {"ok": False, "error": "开发模式（源码运行）不支持自动更新，请使用打包后的版本"}
-    if STATE.get("phase") in {"download", "extract", "apply"}:
-        return {"ok": False, "error": "正在更新中，请稍候"}
 
-    checked = check(manifest_url)
+    with _lock:
+        if STATE.get("phase") in _ACTIVE_PHASES:
+            return {"ok": False, "error": "正在更新中，请稍候"}
+        # 先占位，避免检查清单期间另一个请求又发起一次更新。
+        _set_state("checking", 0, "正在检查版本…")
+
+    try:
+        checked = check(manifest_url)
+    except Exception as exc:  # noqa: BLE001 - check() 自身不抛，防御性兜底
+        checked = {"ok": False, "error": f"检查更新失败：{exc}"}
     if not checked.get("ok"):
-        return {"ok": False, "error": checked.get("error") or "检查更新失败"}
+        message = checked.get("error") or "检查更新失败"
+        _set_state("error", 0, message, error=message)
+        return {"ok": False, "error": message}
     if not checked.get("hasUpdate"):
+        _set_state("up_to_date", 100, "当前已是最新版本", version="")
         return {"ok": True, "upToDate": True, "currentVersion": paths.VERSION}
 
     latest = checked["latest"]
     zip_url = latest.get("zip") or ""
     if not zip_url.startswith(("http://", "https://")):
-        return {"ok": False, "error": "版本清单里的下载地址无效"}
-    update_dir = os.path.join(paths.data_dir(), "update")
-    os.makedirs(update_dir, exist_ok=True)
-    zip_path = os.path.join(update_dir, f"toolbox-{latest['version']}.zip")
-    try:
-        _set_state("download", 0, "正在下载新版本…")
-        _download(zip_url, zip_path, latest.get("size") or 0, latest.get("sha256") or "")
-        staging = _extract_staging(zip_path, os.path.join(update_dir, "staging"))
-        _set_state("apply", 100, "正在准备重启并完成更新…")
-        script_path = _write_updater(staging, install_root, os.getpid())
-        # 注意：不要用 DETACHED_PROCESS——实测 powershell.exe 在无控制台模式下
-        # 会直接退出、根本不执行 -File 脚本（自动更新静默失效）。CREATE_NO_WINDOW
-        # 既能让控制台程序隐藏运行，又能在主进程退出后继续执行。
-        flags = 0
-        if os.name == "nt":
-            flags = 0x08000000  # CREATE_NO_WINDOW
-        subprocess.Popen(  # noqa: S603
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                script_path,
-            ],
-            cwd=update_dir,
-            creationflags=flags,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
+        message = "版本清单里的下载地址无效"
+        _set_state("error", 0, message, error=message)
+        return {"ok": False, "error": message}
+
+    version = str(latest.get("version") or "")
+    total = int(latest.get("size") or 0)
+    worker = threading.Thread(
+        target=_apply_worker,
+        args=(latest, zip_url, install_root),
+        name="record-toolbox-update",
+        daemon=True,
+    )
+    with _lock:
+        _worker = worker
+        _set_state(
+            "downloading",
+            None if not total else 0,
+            "正在下载新版本…",
+            downloaded=0,
+            total=total,
+            version=version,
         )
-        log.info("已启动更新脚本 %s，当前进程即将退出", script_path)
-        threading.Timer(1.5, lambda: os._exit(0)).start()
-        return {"ok": True, "restarting": True, "version": latest["version"]}
-    except Exception as exc:  # noqa: BLE001
-        log.warning("自动更新失败：%s", exc)
-        _set_state("error", 0, str(exc))
-        return {"ok": False, "error": f"更新失败：{exc}"}
+        worker.start()
+    return {"ok": True, "phase": "downloading", "version": version, "total": total}

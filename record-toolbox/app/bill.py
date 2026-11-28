@@ -427,7 +427,7 @@ def _set_paragraph_text(p, text):
     t.text = text
 
 
-def _fill_template_content(template_path, header_values, item_values):
+def _load_template(template_path):
     with zipfile.ZipFile(template_path) as zf:
         try:
             doc_xml = zf.read("word/document.xml")
@@ -437,45 +437,77 @@ def _fill_template_content(template_path, header_values, item_values):
     body = root.find(W + "body")
     if body is None:
         raise BillError("模板 DOCX 结构异常：缺少 w:body")
-
     children = list(body)
     sect_pr = children[-1] if children and children[-1].tag == W + "sectPr" else None
     paragraphs = [c for c in children if c.tag == W + "p"]
+    return root, body, paragraphs, sect_pr
 
-    item_index = None
-    for idx, p in enumerate(paragraphs):
-        if "{{序号}}" in _read_paragraph_text(p):
-            item_index = idx
-            break
-    if item_index is None:
+
+def _split_template(paragraphs):
+    """把模板切成：正文段（表头） / 明细行模板 / 结尾段。
+
+    明细行模板可以有多段（用 {{序号}} 区分）：含 {{商品说明}} 的那段用于支付宝，
+    不含的那段用于微信；只有一段时两端通用（兼容旧模板）。
+    """
+    item_indices = [idx for idx, p in enumerate(paragraphs) if "{{序号}}" in _read_paragraph_text(p)]
+    if not item_indices:
         raise BillError("模板里缺少明细行占位符：请在模板中放一行包含 {{序号}} 的段落，用于逐条生成明细。")
+    first, last = item_indices[0], item_indices[-1]
+    if last - first + 1 != len(item_indices):
+        # 占位行不连续：只把最后一段当作明细行，前面的占位段按正文处理（兼容旧模板）
+        first = last = item_indices[-1]
+    item_templates = []
+    for p in paragraphs[first:last + 1]:
+        text = _read_paragraph_text(p)
+        if "{{序号}}" in text:
+            item_templates.append({"p": p, "text": text})
+    return paragraphs[:first], item_templates, paragraphs[last + 1:]
 
+
+def _pick_item_template(item_templates, want_product):
+    if len(item_templates) <= 1:
+        return item_templates[0]
+    for item in item_templates:
+        if ("{{商品说明}}" in item["text"]) == bool(want_product):
+            return item
+    return item_templates[0]
+
+
+def _fill_template_content(template_path, sections):
+    """按「段」渲染模板：每个 section 会重复一遍表头 + 各自明细行。
+
+    sections = [{"header": {...}, "items": [{"values": {...}, "want_product": bool}, ...]}, ...]
+    合并导出时一个文档里放两个 section（支付宝、微信），表头数字各自独立。
+    """
+    root, body, paragraphs, sect_pr = _load_template(template_path)
+    header_paras, item_templates, footer_paras = _split_template(paragraphs)
     new_body = etree.Element(W + "body")
     nsmap = body.nsmap
-
-    def append_header(p):
-        text = _read_paragraph_text(p)
-        clone = copy.deepcopy(p)
-        rendered = _render_text(text, header_values)
-        new_body.append(clone)
-        if rendered != text:
-            _set_paragraph_text(clone, rendered)
-
-    for p in paragraphs[:item_index]:
-        append_header(p)
-    item_template = [p for p in paragraphs[item_index:] if "{{序号}}" in _read_paragraph_text(p)]
-    if not item_template:
-        raise BillError("模板里缺少明细行占位符。")
-    item_p = item_template[0]
-    for values in item_values:
-        clone = copy.deepcopy(item_p)
-        text = _read_paragraph_text(item_p)
-        new_body.append(clone)
-        _set_paragraph_text(clone, _render_text(text, values))
-    for p in paragraphs[item_index:]:
-        if p is item_p:
-            continue
-        append_header(p)
+    for s_index, section in enumerate(sections):
+        if s_index:
+            new_body.append(etree.Element(W + "p"))
+        header_values = section.get("header") or {}
+        for p in header_paras:
+            text = _read_paragraph_text(p)
+            clone = copy.deepcopy(p)
+            new_body.append(clone)
+            rendered = _render_text(text, header_values)
+            if rendered != text:
+                _set_paragraph_text(clone, rendered)
+        for item in section.get("items") or []:
+            item_t = _pick_item_template(item_templates, item.get("want_product"))
+            clone = copy.deepcopy(item_t["p"])
+            new_body.append(clone)
+            _set_paragraph_text(clone, _render_text(item_t["text"], item.get("values") or {}))
+    if footer_paras:
+        header_values = (sections[0].get("header") if sections else {}) or {}
+        for p in footer_paras:
+            text = _read_paragraph_text(p)
+            clone = copy.deepcopy(p)
+            new_body.append(clone)
+            rendered = _render_text(text, header_values)
+            if rendered != text:
+                _set_paragraph_text(clone, rendered)
     if sect_pr is not None:
         new_body.append(copy.deepcopy(sect_pr))
     for key, value in nsmap.items():
@@ -502,36 +534,54 @@ def _render_text(text, values):
     return rendered
 
 
-def build_docx(template_path, direction, rows, out_path):
-    income = direction == DIR_INCOME
+def _header_values(rows):
     total = sum((r["amount"] for r in rows), Decimal("0"))
-    header_values = {
+    return {
         "笔数": str(len(rows)),
         "总金额": format_amount(total),
         "开始日期": format_time_display(rows[0]["time"]).split(" ")[0] if rows else "",
         "结束日期": format_time_display(rows[-1]["time"]).split(" ")[0] if rows else "",
     }
-    item_values = []
-    for idx, row in enumerate(rows, start=1):
-        values = {
-            "序号": str(idx),
-            "平台": row["platform"],
-            "平台简称": PLATFORM_SHORT.get(row["platform"], row["platform"]),
-            "时间": format_time_cn(row["time"]),
-            "时间日期": row["time"][:10],
-            "金额": format_amount(row["amount"]),
-            "交易对方": row["counterparty"],
-            "交易单号": row["order_id"],
-            "商品说明": row["product"] or row["type"] or "—",
-            "交易方式": row["method"],
-            "交易类型": row["type"],
-        }
-        item_values.append(values)
-    data = _fill_template_content(template_path, header_values, item_values)
+
+
+def _item_values(row, idx):
+    return {
+        "序号": str(idx),
+        "平台": row["platform"],
+        "平台简称": PLATFORM_SHORT.get(row["platform"], row["platform"]),
+        "时间": format_time_cn(row["time"]),
+        "时间日期": row["time"][:10],
+        "金额": format_amount(row["amount"]),
+        "交易对方": row["counterparty"],
+        "交易单号": row["order_id"],
+        "商品说明": row["product"] or row["type"] or "—",
+        "交易方式": row["method"],
+        "交易类型": row["type"],
+    }
+
+
+def build_docx_sections(template_path, sections, out_path):
+    """sections: [{"rows": [...]}, ...]，每个 section 独立表头（用于合并文档）。"""
+    payload = []
+    for section in sections:
+        rows = section.get("rows") or []
+        items = []
+        for idx, row in enumerate(rows, start=1):
+            items.append({
+                "values": _item_values(row, idx),
+                "want_product": row.get("platform") == PLATFORM_ALIPAY,
+            })
+        payload.append({"header": _header_values(rows), "items": items})
+    data = _fill_template_content(template_path, payload)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "wb") as fh:
         fh.write(data)
     return out_path
+
+
+def build_docx(template_path, direction, rows, out_path, platform=None):
+    """单段文档（分开导出）：rows 已按方向/平台过滤好。"""
+    return build_docx_sections(template_path, [{"rows": rows}], out_path)
 
 
 # --------------------------------------------------------------------------
@@ -550,12 +600,18 @@ def _custom_template_dir():
 
 
 def ensure_templates():
-    """确保随附的默认模板存在（打包时 assets 里应已附带）。"""
+    """确保随附的默认模板存在；旧版（没有商品说明）的内置模板自动升级。"""
     target = _assets_template_dir()
     os.makedirs(target, exist_ok=True)
     for kind, filename in TEMPLATE_KINDS.items():
         path = os.path.join(target, filename)
-        if not os.path.isfile(path):
+        outdated = False
+        if os.path.isfile(path):
+            try:
+                outdated = "{{商品说明}}" not in "\n".join(read_template_text(path))
+            except Exception:  # noqa: BLE001 - 模板损坏时直接重建
+                outdated = True
+        if outdated or not os.path.isfile(path):
             _write_default_template(kind, path)
     return target
 
@@ -642,6 +698,56 @@ def copy_builtin_template(direction, target_dir):
     return dst
 
 
+def template_text_payload(direction):
+    if direction not in TEMPLATE_KINDS:
+        raise BillError("未知的模板类型")
+    path, is_custom = resolve_template(direction)
+    texts = read_template_text(path)
+    info = template_state()[direction]
+    return {
+        "ok": True,
+        "direction": direction,
+        "custom": bool(is_custom),
+        "texts": texts,
+        "text": "\n".join(texts),
+        "updatedAt": info.get("updatedAt", ""),
+        "placeholders": state()["placeholders"],
+        "templateTip": state()["templateTip"],
+    }
+
+
+_ALLOWED_PLACEHOLDER_RE = re.compile(r"\{\{[^{}]{1,24}\}\}")
+
+
+def save_template_text_payload(direction, text):
+    """把页面上直接编辑的模板文本保存为自定义模板（DOCX 默认排版）。"""
+    if direction not in TEMPLATE_KINDS:
+        raise BillError("未知的模板类型")
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.strip() for line in raw.split("\n")]
+    lines = [line for line in lines if line]
+    if len(lines) < 2:
+        raise BillError("模板至少要有一行说明和一行明细行，请参考模板说明。")
+    if not any("{{序号}}" in line for line in lines):
+        raise BillError("模板里缺少明细行占位符 {{序号}}，请至少保留一行含 {{序号}} 的明细行。")
+    allowed = set(state()["placeholders"])
+    found = set(_ALLOWED_PLACEHOLDER_RE.findall("\n".join(lines)))
+    unknown = sorted(found - allowed)
+    if unknown:
+        raise BillError("模板里有不认识的占位符：%s。可用占位符：%s"
+                        % ("、".join(unknown), "、".join(sorted(allowed))))
+    os.makedirs(_custom_template_dir(), exist_ok=True)
+    target = os.path.join(_custom_template_dir(), TEMPLATE_KINDS[direction])
+    write_text_template(target, lines)
+    return {
+        "ok": True,
+        "direction": direction,
+        "template": template_state()[direction],
+        "state": state(),
+        "message": "模板已保存",
+    }
+
+
 def _output_dir(payload):
     explicit = (payload.get("dir") or "").strip()
     if explicit and os.path.isdir(explicit):
@@ -668,6 +774,25 @@ def import_pdf(path, name, kind=None):
     return {"kind": kind, "format": fmt, "name": name or os.path.basename(path), "rows": len(rows)}
 
 
+def _platform_summary():
+    rows = SESSION.rows
+    out = []
+    for platform in (PLATFORM_WECHAT, PLATFORM_ALIPAY):
+        subset = [row for row in rows if row["platform"] == platform]
+        expense = [row for row in subset if row["direction"] == DIR_EXPENSE]
+        income = [row for row in subset if row["direction"] == DIR_INCOME]
+        out.append({
+            "platform": platform,
+            "label": PLATFORM_SHORT.get(platform, platform),
+            "total": len(subset),
+            "expenseCount": len(expense),
+            "expenseAmount": format_amount(sum((row["amount"] for row in expense), Decimal("0"))),
+            "incomeCount": len(income),
+            "incomeAmount": format_amount(sum((row["amount"] for row in income), Decimal("0"))),
+        })
+    return out
+
+
 def state():
     ensure_templates()
     rows = SESSION.preview()
@@ -684,7 +809,9 @@ def state():
             "{{时间}}", "{{时间日期}}", "{{金额}}", "{{交易对方}}", "{{交易单号}}",
             "{{商品说明}}", "{{交易方式}}", "{{交易类型}}",
         ],
-        "templateTip": "模板里包含 {{序号}} 的段落会按每条明细重复；其余段落只出现一次。",
+        "platforms": _platform_summary(),
+        "exportTip": "分开导出：微信、支付宝各自一个文档；合并导出：同一方向合成一个文档，文档内按支付宝、微信分段。",
+        "templateTip": "模板里包含 {{序号}} 的段落会按每条明细重复；可以放两行明细行：含 {{商品说明}} 的那行用于支付宝（会带上商品说明），不含的那行用于微信。",
     }
 
 
@@ -700,56 +827,92 @@ def export(payload):
             continue
     kept = [row for idx, row in enumerate(rows) if idx not in exclude_ids]
     directions = payload.get("directions") or [DIR_EXPENSE, DIR_INCOME]
+    mode = payload.get("mode") or "split"
+    if mode not in ("split", "merge"):
+        mode = "split"
     out_dir = _output_dir(payload)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     files = []
     custom_used = False
-    for direction in directions:
-        if direction not in (DIR_INCOME, DIR_EXPENSE):
-            continue
-        subset = [row for row in kept if row["direction"] == direction]
-        label = "收入" if direction == DIR_INCOME else "支出"
-        if not subset:
-            files.append({
-                "direction": direction, "label": label, "count": 0, "amount": "0.00",
-                "path": "", "name": "", "skipped": True,
-            })
-            continue
-        template_path, is_custom = resolve_template(direction)
-        custom_used = custom_used or is_custom
-        name = "%s明细_%s.docx" % (label, stamp)
+
+    def unique_target(name):
         target = os.path.join(out_dir, name)
         index = 1
         while os.path.exists(target):
             index += 1
-            name = "%s明细_%s_%d.docx" % (label, stamp, index)
-            target = os.path.join(out_dir, name)
-        build_docx(template_path, direction, subset, target)
-        files.append({
-            "direction": direction,
-            "label": label,
-            "count": len(subset),
-            "amount": format_amount(sum((row["amount"] for row in subset), Decimal("0"))),
-            "path": target,
-            "name": name,
-            "skipped": False,
-        })
+            target = os.path.join(out_dir, "%s_%d.docx" % (os.path.splitext(name)[0], index))
+        return target, os.path.basename(target)
+
+    for direction in directions:
+        if direction not in (DIR_INCOME, DIR_EXPENSE):
+            continue
+        label = "收入" if direction == DIR_INCOME else "支出"
+        subset = [row for row in kept if row["direction"] == direction]
+        if not subset:
+            files.append({
+                "direction": direction, "label": label, "count": 0, "amount": "0.00",
+                "path": "", "name": "", "skipped": True, "mode": mode,
+            })
+            continue
+        template_path, is_custom = resolve_template(direction)
+        custom_used = custom_used or is_custom
+        if mode == "merge":
+            sections = []
+            for platform in (PLATFORM_ALIPAY, PLATFORM_WECHAT):
+                platform_rows = [row for row in subset if row["platform"] == platform]
+                if platform_rows:
+                    sections.append({"rows": platform_rows})
+            if not sections:
+                continue
+            name = "微信支付宝合并_%s明细_%s.docx" % (label, stamp)
+            target, name = unique_target(name)
+            build_docx_sections(template_path, sections, target)
+            files.append({
+                "direction": direction,
+                "label": label,
+                "count": len(subset),
+                "amount": format_amount(sum((row["amount"] for row in subset), Decimal("0"))),
+                "path": target,
+                "name": name,
+                "skipped": False,
+                "mode": mode,
+                "platform": "merged",
+                "platformLabel": "微信+支付宝",
+            })
+        else:
+            for platform in (PLATFORM_WECHAT, PLATFORM_ALIPAY):
+                platform_rows = [row for row in subset if row["platform"] == platform]
+                if not platform_rows:
+                    continue
+                platform_label = PLATFORM_FILE_LABEL[platform]
+                name = "%s_%s明细_%s.docx" % (platform_label, label, stamp)
+                target, name = unique_target(name)
+                build_docx(template_path, direction, platform_rows, target, platform=platform)
+                files.append({
+                    "direction": direction,
+                    "label": label,
+                    "count": len(platform_rows),
+                    "amount": format_amount(sum((row["amount"] for row in platform_rows), Decimal("0"))),
+                    "path": target,
+                    "name": name,
+                    "skipped": False,
+                    "mode": mode,
+                    "platform": platform,
+                    "platformLabel": platform_label,
+                })
     if not files:
         raise BillError("没有可导出的明细。")
     settings.save({"output_dir": out_dir})
     opened = False
     if not payload.get("noOpen"):
-        try:
-            os.startfile(out_dir)  # type: ignore[attr-defined]
-            opened = True
-        except OSError:
-            pass
+        opened = paths.open_in_explorer(out_dir)
     exported = [item for item in files if not item["skipped"]]
     return {
         "ok": True,
         "dir": out_dir,
         "files": files,
         "opened": opened,
+        "mode": mode,
         "template": "custom" if custom_used else "builtin",
         "message": "已导出 %d 个文档" % len(exported),
     }
@@ -793,12 +956,19 @@ def ensure_builtin_templates(assets_dir):
 DEFAULT_TEXTS = {
     DIR_INCOME: [
         "我一共收到{{笔数}}笔，共计{{总金额}}元。",
+        "{{序号}}、{{时间}}，对方向我{{平台简称}}转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}，商品说明：{{商品说明}}。",
         "{{序号}}、{{时间}}，对方向我{{平台简称}}转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}。",
     ],
     DIR_EXPENSE: [
         "我一共转账{{笔数}}笔，共计{{总金额}}元。",
+        "{{序号}}、{{时间}}，我通过{{平台简称}}向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}，商品说明：{{商品说明}}。",
         "{{序号}}、{{时间}}，我通过{{平台简称}}向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}。",
     ],
+}
+
+PLATFORM_FILE_LABEL = {
+    PLATFORM_WECHAT: "微信支付",
+    PLATFORM_ALIPAY: "支付宝",
 }
 
 PLATFORM_SHORT = {
@@ -807,9 +977,8 @@ PLATFORM_SHORT = {
 }
 
 
-def _write_default_template(kind, path):
-    """用极简 docx（宋体小四、1.5 倍行距、首行缩进 2 字符）生成默认模板。"""
-    texts = DEFAULT_TEXTS[kind]
+def write_text_template(path, texts):
+    """用极简 docx（宋体小四、1.5 倍行距、首行缩进 2 字符）写出纯文本模板。"""
     paragraphs = []
     for text in texts:
         escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -854,3 +1023,8 @@ def _write_default_template(kind, path):
         zf.writestr("_rels/.rels", rels)
         zf.writestr("word/document.xml", document)
         zf.writestr("word/_rels/document.xml.rels", doc_rels)
+
+
+def _write_default_template(kind, path):
+    """用极简 docx（宋体小四、1.5 倍行距、首行缩进 2 字符）生成默认模板。"""
+    write_text_template(path, DEFAULT_TEXTS[kind])

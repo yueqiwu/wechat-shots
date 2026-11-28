@@ -1844,6 +1844,35 @@ html[data-theme="dark"] .inline-status-ok { color: #4cd964; }
 .update-notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; color: var(--text-1, #111114); }
 .update-hint { margin: 0; color: var(--text-2, #8e8e93); font-size: 13px; line-height: 1.5; }
 
+/* 下载/安装进度视图（点「立即更新」后替换说明内容） */
+.update-progress { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.update-progress .progress { margin: 2px 0; }
+.update-progress-text { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-1, #111114); }
+.update-progress.is-error .update-progress-text { color: var(--red, #ff3b30); }
+.update-progress.is-error .progress-fill { background: var(--red, #ff3b30); }
+.update-progress-detail { margin: 0; color: var(--text-2, #8e8e93); font-size: 13px; line-height: 1.5; }
+
+/* ---------------- 交易明细：拖拽勾选 / 在线编辑模板 ---------------- */
+.bill-rows.bill-dragging { user-select: none; cursor: crosshair; }
+.bill-template-editor-wrap { display: flex; flex-direction: column; gap: 10px; }
+.bill-template-editor {
+  width: 100%;
+  min-height: 190px;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid var(--sep);
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--text);
+  font: 13px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
+}
+.bill-template-editor:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(61, 139, 255, 0.18); }
+.bill-template-editor-hint { font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
+.bill-template-editor-hint code { padding: 1px 5px; border-radius: 4px; background: var(--fill-2); font-size: 12px; }
+.bill-template-editor-ph { font-size: 12.5px; color: var(--text-3); display: flex; flex-wrap: wrap; gap: 6px; }
+.bill-template-editor-codes { color: var(--text-2); word-break: break-all; }
+
 /* ---------------- 交易明细格式化（bill） ---------------- */
 .bill-page { display: flex; flex-direction: column; gap: var(--gap); }
 
@@ -2022,6 +2051,8 @@ html[data-theme="dark"] .inline-status-ok { color: #4cd964; }
 }
 .bill-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.bill-export-mode { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.bill-export-mode-label { font-size: 13px; font-weight: 600; color: var(--text-2); }
 .bill-export-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .bill-btn-count { font-variant-numeric: tabular-nums; opacity: 0.85; }
 .bill-export-hint { margin-top: 10px; font-size: 12px; color: var(--text-2); }

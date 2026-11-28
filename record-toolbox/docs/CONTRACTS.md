@@ -84,19 +84,45 @@ python -m unittest discover -s tests -p "test_*.py"
 
 ### 交易明细格式化（bill）
 
-上传微信支付 / 支付宝「交易明细证明」PDF → 预览（可勾选删除）→ 按模板导出「支出明细」「收入明细」两个 DOCX。
+上传微信支付 / 支付宝「交易明细证明」PDF → 预览（可勾选删除）→ 按模板导出 DOCX；收入与支出分开，支持「分开导出」与「合并导出」两种方式。
 
 - `POST /api/upload_bill`：body 为 PDF 原始字节（**不是 JSON**），headers `X-Bill-Kind: wechat|alipay|template`、`X-File-Name: <URL 编码文件名>`；返回 `{ok,state}` 或 `{ok:false,error:"中文错误"}`。kind=template 时按文件名是否含「收入」判定收入/支出模板。
-- `bill.state`：`{ok,hasData,sources:[{kind,name,format,rows}],summary:{total,incomeCount,incomeAmount,expenseCount,expenseAmount,otherCount},rows:[...],templates:{income:{builtin,custom,customPath,updatedAt,placeholders},expense:{...}},outputDir}`；`rows[]` 含 `id,platform,time,direction(income|expense|other),amount,counterparty,orderId,merchantOrder,product,type,method,directionLabel`，按时间升序合并、跨平台（`id` 唯一，前端用它做勾选/删除）。
-- `bill.export`：`{directions:["expense","income"],excludeIds:[id...],dir?,noOpen?}` → `{ok,dir,files:[{direction,label,count,amount,path,name,skipped}],opened,template:"custom"|"builtin",message}`；「不计收支」不进入收入/支出文档。
+- `bill.state`：`{ok,hasData,sources:[{kind,name,format,rows}],summary:{total,incomeCount,incomeAmount,expenseCount,expenseAmount,otherCount},platforms:[{platform,label,total,expenseCount,expenseAmount,incomeCount,incomeAmount}],rows:[...],templates:{income:{builtin,custom,customPath,updatedAt,placeholders},expense:{...}},outputDir,exportTip,templateTip}`；`rows[]` 含 `id,platform,time,direction(income|expense|other),amount,counterparty,orderId,merchantOrder,product,type,method,directionLabel`，按时间升序合并、跨平台（`id` 唯一，前端用它做勾选/删除）。
+- `bill.export`：`{directions:["expense","income"], mode:"split"|"merge"(默认 split), excludeIds:[id...], dir?, noOpen?}` → `{ok,dir,files:[{direction,label,count,amount,path,name,platform,platformLabel,mode,skipped}],opened,template:"custom"|"builtin",message}`；「不计收支」不进入收入/支出文档。
+  - split：每个平台一个文档，文件名 `微信支付_支出明细_YYYYmmdd_HHMMSS.docx` / `支付宝_支出明细_…docx`（收入同理）。
+  - merge：同一方向合成一个文档，文件名 `微信支付宝合并_支出明细_…docx`；文档内先支付宝段、后微信段，各自独立表头合计，段间空一行。
 - `bill.clear` → `{ok,state}`；`bill.source.remove`：`{kind}` → `{ok,state}`。
-- `bill.template.download`：`{direction}` → `{ok,path,name}`（返回模板文件路径，前端提示位置）；`bill.template.open`：`{direction}` → `{ok,path}`；`bill.template.reset`：`{direction}` → `{ok,state}`。
+- `bill.template.download`：`{direction}` → `{ok,path,name}`（返回模板文件路径，前端提示位置）；`bill.template.open`：`{direction}` → `{ok,path}`；`bill.template.reset`：`{direction}` → `{ok,state}`。打开文件/文件夹统一走 `paths.open_in_explorer`（`explorer.exe /select,<文件>`），让已打开的资源管理器窗口立即刷新内容。
+- `bill.template.text`：`{direction}` → `{ok,direction,custom,texts,text,updatedAt,placeholders,templateTip}`（供页面内在线编辑）。
+- `bill.template.save_text`：`{direction,text}`（一行一段；至少 2 行且必须含 `{{序号}}`；占位符只能使用 `state().placeholders` 中的项，否则返回中文错误）→ `{ok,template,state,message:"模板已保存"}`；保存后按默认排版（宋体小四 / 1.5 倍行距 / 首行缩进）生成自定义模板 DOCX；若想保留自己 Word 里的字体排版，请下载模板改完再上传。
 
-模板 DOCX 占位符（自定义模板必须保留一行含 `{{序号}}` 的明细行，否则上传会被拒绝）：
+模板 DOCX（收入/支出各一套，共 3 段）：
 
-- 汇总段：`{{笔数}}`、`{{总金额}}`、`{{开始日期}}`、`{{结束日期}}`、`{{平台简称}}`；
-- 明细行：`{{序号}}`、`{{时间}}`（形如 `2026年1月2日09时40分03秒`）、`{{时间日期}}`、`{{平台}}`、`{{平台简称}}`、`{{金额}}`、`{{交易对方}}`、`{{交易单号}}`、`{{商品说明}}`、`{{交易方式}}`、`{{交易类型}}`。
-- 收入/支出各一套模板；内置模板在 `assets/bill-templates/`，用户自定义模板存 `%LOCALAPPDATA%\RecordToolbox\bill-templates\`（优先于内置，可「恢复默认」）。
+- 第 1 段汇总：`{{笔数}}`、`{{总金额}}`、`{{开始日期}}`、`{{结束日期}}`、`{{平台简称}}`；
+- 后两段为「两行明细」：**含 `{{商品说明}}` 的那行用于支付宝**，不含的那行用于微信（支付宝 PDF 有「商品说明」列，微信没有）；兼容只写一行明细的旧模板（两个平台共用该行）。
+- 明细行可用占位符：`{{序号}}`、`{{时间}}`（形如 `2026年1月2日09时40分03秒`）、`{{时间日期}}`、`{{平台}}`、`{{平台简称}}`、`{{金额}}`、`{{交易对方}}`、`{{交易单号}}`、`{{商品说明}}`、`{{交易方式}}`、`{{交易类型}}`。
+- 内置模板在 `assets/bill-templates/`，用户自定义模板存 `%LOCALAPPDATA%\RecordToolbox\bill-templates\`（优先于内置，可「恢复默认」）。
+- 前端交互：预览列表支持「按住鼠标左键上下拖动」批量勾选/取消勾选（纯前端交互，无对应接口）。
+
+### 自动更新（update）
+
+- `update.check`：入参 `{manifestUrl?}` → `{ok,currentVersion,hasUpdate,latest:{version,notes:[string],size,sha256,zip,publishedAt}}`；网络失败返回 `{ok:false,error:"中文错误"}`。
+- `update.apply`：入参 `{manifestUrl?}`，**立即返回**（下载/安装全在后台线程，不阻塞 HTTP）：`{ok:true,phase:"downloading",version,total}`；源码运行返回 `{ok:false,error:"开发模式（源码运行）不支持自动更新，请使用打包后的版本"}`；已有更新任务在跑返回 `{ok:false,error:"正在更新中，请稍候"}`。
+- `update.state`：`{ok,state:{phase,percent,downloaded,total,version,message,error}}`；后台线程依次执行「下载 → 校验 sha256 → 解压 staging → 生成并启动更新脚本 → 重启」，前端每 500ms 轮询该接口展示进度。
+
+`state` 字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `phase` | string | `idle` / `checking` / `downloading` / `verifying` / `extracting` / `restarting` / `error` / `up_to_date` |
+| `percent` | `number\|null` | 0~100；总大小未知（无 `manifest.size` 且无 `Content-Length`）时为 `null`，前端显示不确定进度 |
+| `downloaded` | number | 已下载字节数 |
+| `total` | number | 预期总字节数，`0` 表示未知 |
+| `version` | string | 目标版本号 |
+| `message` | string | 当前中文进度文案 |
+| `error` | string | `phase="error"` 时的中文错误信息，其他阶段为空串 |
+
+- 前端在弹窗关闭、`phase` 进入 `restarting`/`error`/`up_to_date`、或超过 10 分钟时停止轮询；`restarting` 表示更新脚本已启动，旧进程约 1.5s 后退出并自动重启，按钮禁用。
 
 ## JS 模块契约
 

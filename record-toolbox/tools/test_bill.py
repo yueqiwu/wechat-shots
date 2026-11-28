@@ -58,6 +58,9 @@ def test_templates():
               "%d bytes" % (os.path.getsize(path) if os.path.isfile(path) else 0))
         texts = bill.read_template_text(path)
         check("模板 %s 有说明段" % filename, len(texts) >= 2 and "{{笔数}}" in texts[0])
+        check("模板 %s 有支付宝商品说明行" % filename, any("{{商品说明}}" in t for t in texts))
+        check("模板 %s 有微信无商品说明行" % filename,
+              any("{{序号}}" in t and "{{商品说明}}" not in t for t in texts))
         check("模板 %s 有明细行" % filename, any("{{序号}}" in t for t in texts))
     state = bill.template_state()
     check("template_state 两项", set(state) == {"income", "expense"})
@@ -101,12 +104,25 @@ def test_export():
          "amount": bill.Decimal("100.00"), "counterparty": "零钱通", "order_id": "4200003000",
          "merchant_order": "", "product": "", "type": "零钱通", "method": "零钱通"},
     ])
+    bill.SESSION.set_source("alipay", "支付宝交易明细.pdf", "alipay", [
+        {"platform": "支付宝", "time": "2026-01-04 11:00:00", "direction": "expense",
+         "amount": bill.Decimal("3.40"), "counterparty": "杭州菜鸟", "order_id": "2026070623",
+         "merchant_order": "46387210", "product": "分账-基础软件服务费", "type": "商户消费", "method": "余额宝"},
+        {"platform": "支付宝", "time": "2026-01-05 12:00:00", "direction": "income",
+         "amount": bill.Decimal("9.90"), "counterparty": "退款", "order_id": "2026070624",
+         "merchant_order": "", "product": "退款", "type": "退款", "method": "余额"},
+    ])
     out = os.path.join(tempfile.gettempdir(), "rtb-bill-test")
     os.makedirs(out, exist_ok=True)
     result = bill.export({"directions": ["expense", "income"], "dir": out, "noOpen": True})
-    check("导出成功", result.get("ok") and len([f for f in result["files"] if not f["skipped"]]) == 2)
-    expense = [f for f in result["files"] if f["direction"] == "expense"][0]
-    income = [f for f in result["files"] if f["direction"] == "income"][0]
+    exported = [f for f in result["files"] if not f["skipped"]]
+    check("分开导出 4 个文档", result.get("ok") and len(exported) == 4, str(len(exported)))
+    names = [f["name"] for f in exported]
+    check("文件名含平台", any(n.startswith("微信支付_支出明细_") for n in names)
+          and any(n.startswith("支付宝_支出明细_") for n in names), ", ".join(names))
+    expense = [f for f in exported if f["direction"] == "expense" and f["platformLabel"] == "微信支付"][0]
+    income = [f for f in exported if f["direction"] == "income" and f["platformLabel"] == "微信支付"][0]
+    alipay_expense = [f for f in exported if f["direction"] == "expense" and f["platformLabel"] == "支付宝"][0]
     check("支出文档存在", os.path.isfile(expense["path"]) and os.path.getsize(expense["path"]) > 500)
     check("支出只含支出 1 条", expense["count"] == 1 and expense["amount"] == "8.00")
     check("不计收支未导出", all("零钱通" not in t for t in bill.read_template_text(expense["path"])))
@@ -114,14 +130,28 @@ def test_export():
     check("支出说明段", "我一共转账1笔，共计8.00元。" in texts[0], texts[0])
     check("支出明细行含平台", "我通过微信向对方转账8.00元" in texts[1], texts[1])
     check("支出明细行含交易单号", "4200002918" in texts[1])
+    check("微信文档不含商品说明", "商品说明" not in "\n".join(texts))
+    alipay_texts = bill.read_template_text(alipay_expense["path"])
+    check("支付宝文档含商品说明", "商品说明：分账-基础软件服务费。" in "\n".join(alipay_texts))
     itexts = bill.read_template_text(income["path"])
     check("收入说明段", "我一共收到1笔，共计21.50元。" in itexts[0], itexts[0])
     check("收入明细行", "对方向我微信转账21.50元" in itexts[1], itexts[1])
     check("时间格式带补零", "2026年1月2日09时40分03秒" in texts[1], texts[1])
 
+    # 合并导出：同一方向一个文档，文档内按支付宝、微信分段
+    merged = bill.export({"directions": ["expense"], "dir": out, "noOpen": True, "mode": "merge"})
+    merged_files = [f for f in merged["files"] if not f["skipped"]]
+    check("合并导出 1 个文档", len(merged_files) == 1, str(len(merged_files)))
+    check("合并文件名", merged_files[0]["name"].startswith("微信支付宝合并_支出明细_"), merged_files[0]["name"])
+    mtexts = bill.read_template_text(merged_files[0]["path"])
+    check("合并文档含两个说明段", sum(1 for t in mtexts if t.startswith("我一共转账")) == 2,
+          "\n".join(t for t in mtexts if t.startswith("我一共转账")))
+    check("合并文档含商品说明", "商品说明：分账-基础软件服务费。" in "\n".join(mtexts))
+    check("合并文档含微信段", "我通过微信向对方转账8.00元" in "\n".join(mtexts))
+
     # excludeIds：未勾选的行不导出
-    result = bill.export({"directions": ["expense"], "dir": out, "noOpen": True, "excludeIds": [1]})
-    check("excludeIds 生效", result["files"][0]["skipped"] is True)
+    result = bill.export({"directions": ["expense"], "dir": out, "noOpen": True, "excludeIds": [1, 3]})
+    check("excludeIds 生效", all(f["skipped"] is True for f in result["files"]), str([f["skipped"] for f in result["files"]]))
     return result
 
 
@@ -221,9 +251,16 @@ def test_http():
             check("合计 493 条", state["summary"]["total"] == 493, str(state["summary"]["total"]))
             out = os.path.join(tempfile.gettempdir(), "rtb-bill-http")
             result = post("bill.export", {"directions": ["expense", "income"], "dir": out, "noOpen": True})
-            check("HTTP 导出成功", result.get("ok") and len([f for f in result["files"] if not f["skipped"]]) == 2)
+            check("HTTP 分开导出 4 个文档", result.get("ok") and len([f for f in result["files"] if not f["skipped"]]) == 4,
+                  str(len([f for f in result["files"] if not f["skipped"]])))
             exported = sum(f["count"] for f in result["files"])
             check("HTTP 导出条数（不含不计收支）", exported == 469, "%s" % exported)
+            merged = post("bill.export", {"directions": ["expense", "income"], "dir": out,
+                                          "noOpen": True, "mode": "merge"})
+            merged_files = [f for f in merged["files"] if not f["skipped"]]
+            check("HTTP 合并导出 2 个文档", len(merged_files) == 2, str(len(merged_files)))
+            check("HTTP 合并文件名", all(f["name"].startswith("微信支付宝合并_") for f in merged_files),
+                  ", ".join(f["name"] for f in merged_files))
         else:
             print("  [skip] 无样例 PDF，跳过上传链路")
 

@@ -13,6 +13,7 @@ import {
 import { api, shotUrl, loadImage, fetchAsDataUrl } from '../api.js';
 import { openUsbGuide } from './home.js';
 import { appendRecord } from './records.js';
+import { PageSaver, canvasThumbnail, releaseCanvas } from '../streamsave.js';
 
 const TILE_HEIGHTS = { short: 1400, standard: 2000, tall: 2600 };
 const TILE_FACTORS = { short: 0.85, standard: 1, tall: 1.15 };
@@ -280,6 +281,7 @@ export function mount(root, ctx) {
   let capture = { overlaps: [], startedAt: 0, stopReason: '', chatHeight: 0, lastOverlap: null };
   let result = null; // { pages, files, pageCount, masterH, overlap, elapsed, stopReason, mode }
   let saved = null;
+  let activeSaver = null; // 处理态里正在流式写盘的 PageSaver（取消/离开页面时要 abort）
   let saving = false;
   let setupError = '';
   let procPhase = '正在准备…';
@@ -1175,6 +1177,10 @@ export function mount(root, ctx) {
     updateRunningPhase('正在停止…');
     appendRunLog('已请求停止，正在结束当前截图…');
     if (busy === 'processing') {
+      if (activeSaver) {
+        activeSaver.abort(true).catch(() => {});
+        activeSaver = null;
+      }
       busy = null;
       result = null;
       shots = [];
@@ -1243,41 +1249,90 @@ export function mount(root, ctx) {
       const plan = modules.stitch.planMaster(analysis, crop.topPx, crop.botPx, tileH);
       const planStats = (plan && plan.stats) || {};
       const planOverlap = Number.isFinite(planStats.medianOverlapRatio) ? planStats.medianOverlapRatio : null;
-      const pages = [];
-      const files = [];
-      await modules.adbcap.renderShotPages(plan, sid, shots, tileH, async (...args) => {
-        if (cancelled) return;
-        const dataUrl = await pageToDataUrl(...args);
-        if (!dataUrl) return;
-        const index = pages.length + 1;
-        pages.push({ src: dataUrl, label: pad3(index) + ' 页' });
-        files.push({ name: pad3(index) + '.png', data: dataUrl });
-        const expected = (plan && plan.pageCount) || pages.length + 1;
-        procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + (pages.length / Math.max(1, expected)) * 0.34));
-        procPhase = `正在生成第 ${pages.length} 页…`;
-        updateProcessing();
-      }, (a, b) => {
-        if (cancelled) return;
-        const parsed = parseProgress(a, b);
-        if (parsed.fraction !== null) {
-          procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + parsed.fraction * 0.34));
+      const thumbnails = [];
+      const THUMB_LIMIT = 60; // 结果页只预览前 60 页
+      const measuredOverlap = planOverlap !== null ? planOverlap
+        : (capture.overlaps.length ? average(capture.overlaps) : null);
+      const streamMeta = {
+        contact: exportOpts.contact || '',
+        method: '手机截图',
+        range: '从最新消息到更早记录',
+        folderName: buildFolderName(),
+        stats: {
+          shots: shots.length,
+          overlapPercent: measuredOverlap !== null ? Math.round(measuredOverlap * 1000) / 10 : null,
+        },
+      };
+      // 逐页流式写盘：每页渲染完立即交给本地服务保存，内存里只保留一页 canvas 和
+      // 少量缩略图。几百页高分辨率截图如果先攒成 dataURL 再统一提交，会把 WebView2
+      // 撑爆（Out of Memory）。
+      const saver = new PageSaver({ meta: streamMeta, zip: Boolean(exportOpts.zip), noOpen: E2E_MODE });
+      activeSaver = saver;
+      await saver.begin();
+      if (cancelled) {
+        await saver.abort(true);
+        activeSaver = null;
+        return;
+      }
+      try {
+        await modules.adbcap.renderShotPages(plan, sid, shots, tileH, async (page) => {
+          if (cancelled || !page || !page.canvas) return;
+          await saver.addPage(page.index, page.canvas);
+          if (thumbnails.length < THUMB_LIMIT) {
+            const src = canvasThumbnail(page.canvas, 200, 0.72);
+            if (src) thumbnails.push({ src, label: pad3(thumbnails.length + 1) + ' 页' });
+          }
+          releaseCanvas(page.canvas);
+          const expected = (plan && plan.pageCount) || saver.pageCount + 1;
+          procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + (saver.pageCount / Math.max(1, expected)) * 0.34));
+          procPhase = `正在生成第 ${saver.pageCount} 页…`;
           updateProcessing();
-        }
-      });
-      if (cancelled) return;
-      if (pages.length === 0) throw new Error('没有生成任何截图页面，请返回后重新导出。');
+        }, (a, b) => {
+          if (cancelled) return;
+          const parsed = parseProgress(a, b);
+          if (parsed.fraction !== null) {
+            procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + parsed.fraction * 0.34));
+            updateProcessing();
+          }
+        });
+      } catch (error) {
+        await saver.abort(true);
+        activeSaver = null;
+        throw error;
+      }
+      if (cancelled) {
+        await saver.abort(true);
+        activeSaver = null;
+        return;
+      }
+      if (saver.pageCount === 0) throw new Error('没有生成任何截图页面，请返回后重新导出。');
       procProgress = 1;
       procPhase = '处理完成';
       updateProcessing();
+      const finished = await saver.finish();
+      activeSaver = null;
+      saved = {
+        dir: (finished && finished.dir) || '',
+        zip: (finished && finished.zip) || '',
+        pageCount: (finished && finished.pageCount) || saver.pageCount,
+      };
+      appendRecord({
+        name: streamMeta.folderName,
+        contact: exportOpts.contact || '',
+        method: '手机截图',
+        pageCount: saved.pageCount,
+        dir: saved.dir,
+        zip: saved.zip,
+      });
       result = {
-        pages,
-        files,
-        pageCount: pages.length,
+        pages: thumbnails,
+        pageCount: saved.pageCount,
         masterH: plan && plan.masterH ? plan.masterH : null,
-        overlap: planOverlap !== null ? planOverlap : (capture.overlaps.length ? average(capture.overlaps) : null),
+        overlap: measuredOverlap,
         elapsed: capture.elapsed || Date.now() - capture.startedAt,
         stopReason: capture.stopReason,
         mode: 'pages',
+        saved,
       };
       busy = null;
       ctx.clearLeaveGuard && ctx.clearLeaveGuard();
@@ -1420,26 +1475,47 @@ export function mount(root, ctx) {
 
   async function saveRawShots() {
     try {
-      const files = [];
-      for (let index = 0; index < shots.length; index += 1) {
-        const dataUrl = await fetchAsDataUrl(shotUrl(sid, shots[index].id));
-        if (!dataUrl) continue;
-        files.push({ name: pad3(index + 1) + '.png', data: dataUrl });
+      const previews = shots.map((shot, index) => ({ src: shotUrl(sid, shot.id), label: pad3(index + 1) + ' 页' }));
+      const response = await api('export.raw_shots', {
+        sid,
+        dir: (settings().output_dir || '').trim() || undefined,
+        noOpen: E2E_MODE,
+        zip: Boolean(exportOpts.zip),
+        meta: {
+          contact: exportOpts.contact || '',
+          method: '手机截图（原始截图）',
+          range: '从最新消息到更早记录',
+          folderName: buildFolderName(),
+          stats: { shots: shots.length },
+        },
+      });
+      if (!response || response.ok === false) {
+        if (response && response.canceled) toast('已取消保存', 'info');
+        return;
       }
-      if (files.length === 0) throw new Error('没有可保存的截图');
+      saved = { dir: response.dir || '', zip: response.zip || '', pageCount: response.pageCount || shots.length };
+      appendRecord({
+        name: response.dir ? response.dir.split('\\').pop() : buildFolderName(),
+        contact: exportOpts.contact || '',
+        method: '手机截图',
+        pageCount: saved.pageCount,
+        dir: saved.dir,
+        zip: saved.zip,
+      });
       result = {
-        pages: files.map((file, index) => ({ src: file.data, label: pad3(index + 1) + ' 页' })),
-        files,
-        pageCount: files.length,
+        pages: previews.slice(0, 60),
+        pageCount: saved.pageCount,
         masterH: null,
         overlap: capture.overlaps.length ? average(capture.overlaps) : null,
         elapsed: capture.elapsed || Date.now() - capture.startedAt,
         stopReason: capture.stopReason,
         mode: 'raw',
+        saved,
       };
       busy = null;
       ctx.clearLeaveGuard && ctx.clearLeaveGuard();
       renderResult();
+      toast(response.message || '已保存原始截图', 'success');
     } catch (error) {
       setupError = error.message || '保存原始截图失败';
       busy = null;
@@ -1458,49 +1534,13 @@ export function mount(root, ctx) {
 
   async function saveResult() {
     if (!result || saving) return;
-    saving = true;
-    renderResult();
-    try {
-      const dir = (settings().output_dir || '').trim();
-      const response = await api('export.save', {
-        sid: sid || undefined,
-        dir: dir || undefined,
-        noOpen: E2E_MODE,
-        zip: Boolean(exportOpts.zip),
-        files: result.files,
-        meta: {
-          contact: exportOpts.contact || '',
-          method: result.mode === 'raw' ? '手机截图（原始截图）' : '手机截图',
-          range: '从最新消息到更早记录',
-          pageCount: result.pageCount,
-          folderName: buildFolderName(),
-          stats: {
-            shots: shots.length,
-            overlapPercent: result.overlap !== null ? Math.round(result.overlap * 1000) / 10 : null,
-          },
-        },
-      });
-      if (!response || response.ok === false) {
-        toast('已取消保存', 'info');
-        return;
-      }
-      saved = response;
-      appendRecord({
-        name: response.dir ? response.dir.split('\\').pop() : buildFolderName(),
-        contact: exportOpts.contact || '',
-        method: '手机截图',
-        pageCount: result.pageCount,
-        dir: response.dir || '',
-        zip: response.zip || '',
-      });
-      toast(response.message || '已保存截图', 'success');
-    } catch (error) {
-      if (error && error.canceled) toast('已取消保存', 'info');
-      else toast(error.message || '保存失败', 'error');
-    } finally {
-      saving = false;
-      renderResult();
+    // 渲染时已经逐页流式写入磁盘，这里只需打开文件夹（旧的一次性提交路径已不再使用）。
+    if (saved && saved.dir) {
+      await openSavedFolder();
+      return;
     }
+    toast('截图已自动保存，请打开文件夹查看', 'info');
+    await openSavedFolder();
   }
 
   async function openSavedFolder() {
@@ -1543,11 +1583,11 @@ export function mount(root, ctx) {
       statTile({ label: '截图耗时', value: formatMs(result.elapsed), sub: `${shots.length} 屏` }));
 
     const saveBtn = button({
-      label: saving ? '正在保存…' : '保存到文件夹',
-      icon: saving ? null : 'save',
+      label: saved ? '打开文件夹' : '保存到文件夹',
+      icon: saved ? 'folder' : 'save',
       variant: 'primary',
       disabled: saving,
-      onClick: saveResult,
+      onClick: saved ? openSavedFolder : saveResult,
     });
     saveBtn.setAttribute('data-testid', 'export-save');
     const openBtn = button({
@@ -1564,7 +1604,9 @@ export function mount(root, ctx) {
       h('div', { class: 'result-icon' }, icon('checkCircle', 34)),
       h('div', { class: 'result-text' },
         h('h2', { class: 'result-title' }, '导出完成'),
-        h('p', { class: 'result-sub' }, `共生成 ${result.pageCount} 页截图` + (exportOpts.contact ? `，导出对象：${exportOpts.contact}` : ''))));
+        h('p', { class: 'result-sub' }, `共生成 ${result.pageCount} 页截图`
+          + (exportOpts.contact ? `，导出对象：${exportOpts.contact}` : '')
+          + (saved && saved.dir ? '，已自动保存到电脑。' : ''))));
 
     const metaRows = result.stopReason
       ? banner({ kind: 'info', title: '提前结束', message: result.stopReason })
@@ -1582,7 +1624,7 @@ export function mount(root, ctx) {
       statGrid,
       savedRow,
       h('div', { class: 'result-actions' }, saveBtn, openBtn, againBtn),
-      h('p', { class: 'result-hint' }, '保存时会自动打开文件夹；截图按聊天时间从旧到新编号。'));
+      h('p', { class: 'result-hint' }, '截图在生成时已自动保存到电脑，按聊天时间从旧到新编号。'));
 
     const thumbsCard = sectionCard({
       title: '页面预览',
@@ -1637,6 +1679,10 @@ export function mount(root, ctx) {
   ctx.onCleanup(() => {
     cancelled = true;
     stopRequested = true;
+    if (activeSaver) {
+      activeSaver.abort(true).catch(() => {});
+      activeSaver = null;
+    }
     if (typeof ctx.clearLeaveGuard === 'function') ctx.clearLeaveGuard();
     if (sid) api('session.drop', { sid }, { silent: true }).catch(() => {});
   });

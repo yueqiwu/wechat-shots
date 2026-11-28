@@ -7,6 +7,7 @@
 import { api, videoUrl } from '../api.js';
 import * as ui from '../ui.js';
 import { appendRecord } from './records.js';
+import { PageSaver, canvasThumbnail, releaseCanvas } from '../streamsave.js';
 
 const { h, icon } = ui;
 
@@ -131,6 +132,7 @@ export function mount(root, ctx) {
   let result = null;
   let saved = null;
   let saving = false;
+  let activeSaver = null; // 渲染过程中正在流式写盘的 PageSaver（取消/离开页面时要 abort）
   let setupError = '';
   let engineMissing = false;
   let disposed = false;
@@ -435,51 +437,87 @@ export function mount(root, ctx) {
       const analysisStats = (analysis && analysis.stats) || {};
       const skippedFrames = Number(analysisStats.skippedFrames) || 0;
       const imputedSteps = Number(analysisStats.imputedSteps) || 0;
-      const collected = [];
-      const renderDebug = { calls: 0, ok: 0, nullUrl: 0, skippedDisposed: 0, errors: [] };
-      await engine.video.renderVideoPages(
-        plan,
-        provider,
-        { cropTopPx: crop.topPx, cropBotPx: crop.botPx, tileH },
-        (...args) => {
-          renderDebug.calls++;
-          if (disposed || run !== busyRun) {
-            renderDebug.skippedDisposed++;
-            return;
-          }
-          let dataUrl = null;
-          try {
-            dataUrl = pageToDataUrl(...args);
-          } catch (err) {
-            if (renderDebug.errors.length < 5) renderDebug.errors.push(String((err && err.message) || err));
-          }
-          if (!dataUrl) {
-            renderDebug.nullUrl++;
-            return;
-          }
-          renderDebug.ok++;
-          collected.push(dataUrl);
-          pages = collected.map((src, index) => ({ src, label: '第 ' + (index + 1) + ' 页' }));
-          if (refs.pageCount) refs.pageCount.textContent = '已生成 ' + collected.length + ' 页';
+      const thumbnails = [];
+      const THUMB_LIMIT = 60; // 结果页只预览前 60 页，避免预览图本身占内存
+      const streamMeta = {
+        contact: '',
+        method: '录屏转截图',
+        range: '整段录屏',
+        folderName: folderName(),
+        stats: {
+          durationSec: Math.round((info && info.duration) || 0),
+          resolution: info && info.width ? info.width + '×' + info.height : '',
         },
-        makeProgressHandler(run, 0.56, 0.42, (text) => text || '正在拼接页面…'),
-      );
-      if (disposed || run !== busyRun) return;
-      if (cancelled) return;
-      if (!collected.length) throw new Error('没有生成任何截图页，请换一段录屏重试。');
-
-      files = collected.map((src, index) => ({ name: ui.pad3(index + 1) + '.png', data: src }));
+      };
+      // 逐页流式落盘：边渲染边写文件，内存里只保留当前一页 canvas + 少量缩略图。
+      // 500+ 页、高分辨率时旧做法（把整份页面 dataURL 攒在内存里再一次性 POST）会让
+      // WebView2 直接 Out of Memory 崩溃。
+      const saver = new PageSaver({ meta: streamMeta, zip: !!opts.zip, noOpen: E2E_MODE });
+      activeSaver = saver;
+      await saver.begin();
+      if (disposed || run !== busyRun || cancelled) {
+        await saver.abort(true);
+        activeSaver = null;
+        return;
+      }
+      try {
+        await engine.video.renderVideoPages(
+          plan,
+          provider,
+          { cropTopPx: crop.topPx, cropBotPx: crop.botPx, tileH },
+          async (page) => {
+            if (disposed || run !== busyRun) return;
+            await saver.addPage(page.index, page.canvas);
+            if (thumbnails.length < THUMB_LIMIT) {
+              const thumb = canvasThumbnail(page.canvas, 200, 0.72);
+              if (thumb) thumbnails.push({ src: thumb, label: '第 ' + (page.index + 1) + ' 页' });
+            }
+            releaseCanvas(page.canvas);
+            pages = thumbnails.slice();
+            if (refs.pageCount) refs.pageCount.textContent = '已生成 ' + saver.pageCount + ' 页';
+          },
+          makeProgressHandler(run, 0.56, 0.42, (text) => text || '正在拼接页面…'),
+        );
+      } catch (error) {
+        await saver.abort(true);
+        activeSaver = null;
+        throw error;
+      }
+      if (disposed || run !== busyRun || cancelled) {
+        await saver.abort(true);
+        activeSaver = null;
+        return;
+      }
+      if (saver.pageCount === 0) throw new Error('没有生成任何截图页，请换一段录屏重试。');
+      const finished = await saver.finish();
+      activeSaver = null;
+      saved = {
+        dir: (finished && finished.dir) || '',
+        zip: (finished && finished.zip) || '',
+        pageCount: (finished && finished.pageCount) || saver.pageCount,
+      };
+      try {
+        appendRecord({
+          name: folderName(),
+          contact: '',
+          method: '录屏转截图',
+          pageCount: saved.pageCount,
+          dir: saved.dir,
+          zip: saved.zip,
+        });
+      } catch (error) {
+        /* 记录写入失败不影响保存结果 */
+      }
       result = {
-        pages: pages.slice(),
-        files,
-        pageCount: files.length,
+        pages: thumbnails.slice(),
+        pageCount: saved.pageCount,
         duration: (info && info.duration) || 0,
         resolution: info && info.width ? info.width + '×' + info.height : '',
         overlap: planOverlap,
         skippedFrames,
         imputedSteps,
         elapsed: Date.now() - startedAt,
-        saved: null,
+        saved,
       };
       busy = null;
       progress = 1;
@@ -502,6 +540,10 @@ export function mount(root, ctx) {
     busy = null;
     phase = '';
     progress = 0;
+    if (activeSaver) {
+      activeSaver.abort(true).catch(() => {});
+      activeSaver = null;
+    }
     ctx.clearLeaveGuard && ctx.clearLeaveGuard();
     ui.toast('已取消分析', 'info');
     render();
@@ -514,50 +556,13 @@ export function mount(root, ctx) {
 
   async function saveResult() {
     if (!result || saving) return;
-    saving = true;
-    render();
-    try {
-      const response = await api('export.save', {
-        sid: sid || undefined,
-        dir: settings().output_dir || undefined,
-        noOpen: E2E_MODE,
-        zip: opts.zip,
-        files: result.files,
-        meta: {
-          contact: '',
-          method: '录屏转截图',
-          range: '整段录屏',
-          pageCount: result.pageCount,
-          folderName: folderName(),
-          stats: {
-            durationSec: Math.round(result.duration || 0),
-            resolution: result.resolution || '',
-          },
-        },
-      });
-      if (!response || response.ok === false) {
-        if (response && response.canceled) ui.toast('已取消保存', 'info');
-        return;
-      }
-      saved = { dir: response.dir || '', zip: response.zip || '', pageCount: response.pageCount || result.pageCount };
-      result.saved = saved;
-      try {
-        appendRecord({
-          name: folderName(),
-          contact: '',
-          method: '录屏转截图',
-          pageCount: saved.pageCount,
-          dir: saved.dir,
-          zip: saved.zip,
-        });
-      } catch (error) { /* 记录写入失败不影响保存结果 */ }
-      ui.toast('已保存到 ' + (saved.dir || '所选文件夹'), 'success');
-    } catch (error) {
-      ctx.reportError('保存失败：' + ((error && error.message) || error));
-    } finally {
-      saving = false;
-      render();
+    // 渲染时已经逐页流式保存到磁盘，这里只需要打开文件夹，不再重复提交整份页面。
+    if (saved) {
+      await openSavedFolder();
+      return;
     }
+    ui.toast('截图已自动保存，请打开文件夹查看', 'info');
+    await openSavedFolder();
   }
 
   async function openSavedFolder() {
@@ -573,6 +578,10 @@ export function mount(root, ctx) {
   /* ---------------------- 重置 ---------------------- */
   function resetVideo() {
     if (busy) return;
+    if (activeSaver) {
+      activeSaver.abort(false).catch(() => {});
+      activeSaver = null;
+    }
     const oldSid = sid;
     sid = '';
     meta = null;
@@ -772,13 +781,13 @@ export function mount(root, ctx) {
   function resultCard() {
     const pageCount = result.pageCount;
     const saveButton = ui.button({
-      label: saving ? '正在保存…' : (saved ? '再次保存' : '保存到文件夹'),
-      icon: 'save',
+      label: saved ? '打开文件夹' : '保存到文件夹',
+      icon: saved ? 'folder' : 'save',
       variant: 'primary',
       size: 'lg',
       block: true,
       disabled: saving,
-      onClick: saveResult,
+      onClick: saved ? openSavedFolder : saveResult,
     });
     saveButton.setAttribute('data-testid', 'video-save');
     const openButton = ui.button({
@@ -815,7 +824,9 @@ export function mount(root, ctx) {
         h('div', { class: 'result-icon' }, icon('checkCircle', 22)),
         h('div', { class: 'result-text' },
           h('div', { class: 'result-title' }, '分析完成'),
-          h('div', { class: 'result-sub' }, '共生成 ' + pageCount + ' 页截图，相邻页面内容连续、已自动去重，可以保存到电脑或直接打开查看。'))),
+          h('div', { class: 'result-sub' }, saved
+            ? '共生成 ' + pageCount + ' 页截图，已自动保存到电脑，可以直接打开查看。'
+            : '共生成 ' + pageCount + ' 页截图，相邻页面内容连续、已自动去重，可以保存到电脑或直接打开查看。'))),
       qualityNote,
       stats,
       savedRow,
@@ -826,7 +837,7 @@ export function mount(root, ctx) {
     if (!result || !result.pages.length) return null;
     return ui.sectionCard({
       title: '截图预览',
-      desc: '点击保存后可以在文件夹中查看完整图片。',
+      desc: '只预览前 ' + result.pages.length + ' 页缩略图，完整图片已经保存到文件夹。',
       icon: 'image',
       children: [ui.thumbsGrid(result.pages, { limit: 60, emptyText: '暂无截图' })],
     });
@@ -915,6 +926,10 @@ export function mount(root, ctx) {
   return function cleanup() {
     disposed = true;
     cancelled = true;
+    if (activeSaver) {
+      activeSaver.abort(true).catch(() => {});
+      activeSaver = null;
+    }
     ctx.clearLeaveGuard && ctx.clearLeaveGuard();
     const oldSid = sid;
     sid = '';

@@ -188,8 +188,11 @@ function normalizeShotItem(item, opts) {
 }
 
 /**
- * 用 2~3 张截图比较「逐行差异」找固定 UI 栏（状态栏/标题栏/输入框）边界。
- * 固定栏在不同截图之间像素几乎不变（行差异≈0），滚动内容行差异大。
+ * 用多张截图比较「逐行像素稳定度」找固定 UI 栏（状态栏/标题栏/输入框）边界。
+ * 固定栏在不同截图之间像素几乎不变；滚动内容行即使有背景色，整行内容也会随滚动变化。
+ * 关键点：状态栏的时钟/信号/电量会变化，但只占整行很小一部分，所以用「相似像素比例」
+ * 而不是「平均绝对差」判断，才能把变化中的状态栏也识别为固定栏（否则检测会从时钟行
+ * 才开始算内容，导致长图里重复出现状态栏+标题栏）。
  * grays: Array<{gray:Uint8Array,width,height,pxWidth?,pxHeight?}>（也接受 ImageData 或裸数组 + opts.width/height）
  * -> {topPx, botPx}（原图像素坐标，[topPx,botPx) 为可滚动内容区）；检测失败/无需裁剪返回 null。
  * 额外字段：topRows/botRows/contentRows/scaleY（调试与 UI 展示用）。
@@ -200,7 +203,7 @@ export function detectCropFromShots(grays, opts = {}) {
   for (const item of raw) {
     const s = normalizeShotItem(item, opts);
     if (s) shots.push(s);
-    if (shots.length >= 3) break;
+    if (shots.length >= MAX_CROP_FRAMES) break;
   }
   if (shots.length < 2) return null;
   const w = Math.min(...shots.map((s) => s.width));
@@ -208,52 +211,55 @@ export function detectCropFromShots(grays, opts = {}) {
   if (w < 8 || h < 16) return null;
   const planes = shots.map((s) => s.gray);
 
-  // 每行差异：所有截图两两比较（最多 3 对），逐行取平均绝对差。
+  // 所有截图两两比较（最多 10 对）：逐行统计「几乎相同」的像素比例。
   const pairs = [];
   for (let a = 0; a < planes.length; a++) {
     for (let b = a + 1; b < planes.length; b++) pairs.push([planes[a], planes[b]]);
   }
   const step = w > 200 ? 2 : 1; // 宽图隔列采样，省一点 CPU
+  const TOL = 8; // 单像素差异 <= 8 视为相同（容忍截图压缩噪声）
+  const ratio = new Float64Array(h);
   const diff = new Float64Array(h);
   let maxDiff = 0;
   for (let y = 0; y < h; y++) {
+    let same = 0;
     let acc = 0;
     let cnt = 0;
     const row = y * w;
     for (const [a, b] of pairs) {
       for (let x = 0; x < w; x += step) {
-        acc += Math.abs(a[row + x] - b[row + x]);
+        const d = Math.abs(a[row + x] - b[row + x]);
+        acc += d;
+        if (d <= TOL) same++;
         cnt++;
       }
     }
-    const d = cnt > 0 ? acc / cnt : 0;
-    diff[y] = d;
-    if (d > maxDiff) maxDiff = d;
+    ratio[y] = cnt > 0 ? same / cnt : 0;
+    diff[y] = cnt > 0 ? acc / cnt : 0;
+    if (diff[y] > maxDiff) maxDiff = diff[y];
   }
-  // 两张截图内容完全一致（没滚动/重复截图）或页面纯色：无法判断固定栏
+  // 两张截图内容完全一致（没滚动/重复截图）：没有可判断的滚动内容
   if (!(maxDiff >= 2)) return null;
-  const thr = Math.max(2, maxDiff * 0.12);
 
-  // 二值化 + 3 行滑窗去毛刺，避免单行噪声把边界算歪
-  const hot = new Uint8Array(h);
-  for (let y = 0; y < h; y++) hot[y] = diff[y] >= thr ? 1 : 0;
-  const active = new Uint8Array(h);
-  for (let y = 0; y < h; y++) {
-    const a = hot[Math.max(0, y - 1)];
-    const b = hot[y];
-    const c = hot[Math.min(h - 1, y + 1)];
-    active[y] = a + b + c >= 2 ? 1 : 0;
-  }
+  const topCap = Math.floor(h * 0.35);
+  const botCap = Math.floor(h * 0.35);
+  // 顶部固定栏：从第 0 行往下，直到遇到第一行「内容变化」的行
   let top = 0;
-  while (top < h && !active[top]) top++;
-  if (top >= h) return null;
+  while (top < h && top < topCap && ratio[top] >= FIXED_BAR_RATIO) top++;
+  if (top >= topCap) return null; // 整屏都稳定：多半是重复截图/没有滚动
+  // 底部固定栏：从最后一行往上
   let bot = h;
-  while (bot > top && !active[bot - 1]) bot--;
+  while (bot > top && h - bot < botCap && ratio[bot - 1] >= FIXED_BAR_RATIO) bot--;
+  if (h - bot >= botCap) return null;
+
+  // 固定栏太薄（<3 行）说明只是滚动内容里的一条留白，不算固定 UI 栏
+  if (top < 3) top = 0;
+  if (h - bot < 3) bot = h;
+  if (top === 0 && bot === h) return null;
+
   const contentRows = bot - top;
   // 滚动内容太少（<15% 或 <24 行）：多半是截图重叠过多/重复，不裁剪交给上层报错更准确
   if (contentRows < 24 || contentRows < h * 0.15) return null;
-  // 上下都没有固定栏：无需裁剪
-  if (top === 0 && bot === h) return null;
 
   const scaleY = shots[0].height > 0 ? (shots[0].pxHeight || shots[0].height) / shots[0].height : 1;
   const topPx = Math.max(0, Math.round(top * scaleY));
@@ -269,9 +275,17 @@ export function detectCropFromShots(grays, opts = {}) {
   };
 }
 
-function pickThree(count) {
-  if (count <= 3) return Array.from({ length: count }, (_, i) => i);
-  return [0, Math.floor((count - 1) / 2), count - 1];
+const MAX_CROP_FRAMES = 5;
+// 固定栏判定的行相似比例阈值：状态栏时钟/电量变化只占整行一小部分，仍会高于该值
+const FIXED_BAR_RATIO = 0.82;
+
+/** 从分析帧里均匀挑最多 MAX_CROP_FRAMES 帧做固定栏检测（比取首/中/尾更抗状态栏变化）。 */
+function pickCropFrames(count) {
+  const take = Math.min(count, MAX_CROP_FRAMES);
+  if (take <= 1) return [0];
+  const out = [];
+  for (let i = 0; i < take; i += 1) out.push(Math.round((i * (count - 1)) / (take - 1)));
+  return out;
 }
 
 const OVERLAP_MSG = '截图重叠不足或内容重复，无法拼接。请放慢滚动速度、让相邻截图保留少量重叠（约 10%～25%）后重试。';
@@ -347,11 +361,11 @@ export async function analyzeShots(sid, shots, options = {}, onProgress) {
   const bandH = analysis.band ? analysis.band.h : analysis.ah;
   if (medStep != null && Math.abs(medStep) < Math.max(2, bandH * 0.02)) throw new StitchError(OVERLAP_MSG);
 
-  // 固定 UI 栏检测（状态栏/标题栏/输入框）：再抽最多 3 张截图的分析灰度做逐行差异
+  // 固定 UI 栏检测（状态栏/标题栏/输入框）：均匀抽最多 5 张截图的分析灰度做逐行像素稳定度
   let crop = null;
   if (opts.cropStatusInput !== false) {
     try {
-      const picks = pickThree(analysis.frames.length);
+      const picks = pickCropFrames(analysis.frames.length);
       const times = picks.map((i) => analysis.frames[i].timeUs);
       const got = await provider.sample(times);
       const items = got.map((g) => ({

@@ -298,9 +298,9 @@ def save_export(payload: dict, as_zip: bool) -> dict:
         if payload.get("noOpen"):
             pass  # 自动化测试不弹资源管理器
         elif zip_path:
-            os.startfile(zip_path)  # type: ignore[attr-defined]
+            paths.open_in_explorer(os.path.dirname(zip_path), select=zip_path)
         else:
-            os.startfile(out_dir)  # type: ignore[attr-defined]
+            paths.open_in_explorer(out_dir)
     except OSError:
         pass
     return {
@@ -309,6 +309,193 @@ def save_export(payload: dict, as_zip: bool) -> dict:
         "zip": zip_path,
         "pageCount": len(page_files),
         "message": f"已保存 {len(page_files)} 张截图",
+    }
+
+
+# ---------------------------------------------------------------- 流式导出（逐页落盘）
+# 页数多/分辨率高时，若前端把整份 PNG dataURL 攒在内存里再一次性 POST，WebView2 会因内存
+# 暴涨直接崩溃（Out of Memory）。这里改成「逐页二进制上传、后端直接落盘」：
+#   export.begin  → 选输出目录、建文件夹、登记 exportId
+#   POST /api/export_page（二进制，headers X-Export-Id / X-Page-Index）→ 写 001.png…
+#   export.finish → 写 export.json / 说明.txt、可选 zip、按需打开目录
+# 旧的 export.save（整份 base64）保留，兼容小批量数据与旧版前端。
+_EXPORT_SESSIONS: dict[str, dict] = {}
+_EXPORT_LOCK = threading.Lock()
+_EXPORT_MAX_SESSIONS = 8
+
+
+def _resolve_output_root(payload: dict) -> str:
+    """优先用请求里的 dir；否则用设置里的输出目录；都没有时弹一次文件夹选择框。"""
+    root = (payload.get("dir") or "").strip()
+    if root and os.path.isdir(root):
+        return root
+    default_dir = (settings.load().get("output_dir") or "").strip()
+    if default_dir and os.path.isdir(default_dir):
+        return default_dir
+    return _pick_folder_dialog("选择保存文件夹") or ""
+
+
+def _unique_out_dir(root: str, folder_name: str) -> str:
+    out_dir = os.path.join(root, folder_name)
+    base_dir = out_dir
+    suffix = 1
+    while os.path.isdir(out_dir) and os.listdir(out_dir):
+        suffix += 1
+        out_dir = f"{base_dir}_{suffix}"
+    return out_dir
+
+
+def _write_export_meta(out_dir: str, meta: dict, page_count: int) -> None:
+    meta_out = dict(meta)
+    meta_out["generatedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    meta_out["pageCount"] = page_count
+    with open(os.path.join(out_dir, "export.json"), "w", encoding="utf-8") as f:
+        json.dump(meta_out, f, ensure_ascii=False, indent=2)
+    with open(os.path.join(out_dir, "说明.txt"), "w", encoding="utf-8", newline="") as f:
+        f.write(_compose_note(meta_out))
+
+
+def _zip_export_dir(out_dir: str, target_root: str, folder_name: str) -> str:
+    zip_path = os.path.join(target_root, folder_name + ".zip")
+    count = 1
+    while os.path.exists(zip_path):
+        count += 1
+        zip_path = os.path.join(target_root, f"{folder_name}_{count}.zip")
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for name in sorted(os.listdir(out_dir)):
+            full = os.path.join(out_dir, name)
+            if os.path.isfile(full):
+                zf.write(full, name)
+    return zip_path
+
+
+def export_begin(payload: dict) -> dict:
+    meta = payload.get("meta") or {}
+    target_root = _resolve_output_root(payload)
+    if not target_root:
+        return {"ok": False, "canceled": True, "message": "已取消保存"}
+    if not os.path.isdir(target_root):
+        return {"ok": False, "error": f"输出目录不存在：{target_root}"}
+    folder_name = _sanitize_name(
+        meta.get("folderName") or f"{meta.get('contact') or '聊天记录'}_{time.strftime('%Y%m%d_%H%M%S')}"
+    )
+    out_dir = _unique_out_dir(target_root, folder_name)
+    os.makedirs(out_dir, exist_ok=True)
+    export_id = uuid.uuid4().hex[:12]
+    with _EXPORT_LOCK:
+        while len(_EXPORT_SESSIONS) >= _EXPORT_MAX_SESSIONS:
+            _EXPORT_SESSIONS.pop(next(iter(_EXPORT_SESSIONS)), None)
+        _EXPORT_SESSIONS[export_id] = {
+            "id": export_id,
+            "dir": out_dir,
+            "root": target_root,
+            "name": os.path.basename(out_dir),
+            "folderName": folder_name,
+            "meta": dict(meta),
+            "files": [],
+            "zip": bool(payload.get("zip")),
+            "noOpen": bool(payload.get("noOpen")),
+            "createdAt": time.time(),
+        }
+    settings.save({"output_dir": target_root})
+    log.info("流式导出开始 %s -> %s", export_id, out_dir)
+    return {"ok": True, "exportId": export_id, "dir": out_dir, "folderName": os.path.basename(out_dir)}
+
+
+def export_page(export_id: str, index: int, data: bytes) -> dict:
+    sess = _EXPORT_SESSIONS.get(export_id)
+    if not sess:
+        raise ValueError("导出会话已失效，请重新导出")
+    if not data:
+        return {"ok": True, "saved": len(sess["files"])}
+    name = f"{index + 1:03d}.png"
+    with open(os.path.join(sess["dir"], name), "wb") as f:
+        f.write(data)
+    sess["files"].append(name)
+    return {"ok": True, "saved": len(sess["files"])}
+
+
+def export_finish(payload: dict) -> dict:
+    export_id = payload.get("exportId") or ""
+    with _EXPORT_LOCK:
+        sess = _EXPORT_SESSIONS.pop(export_id, None)
+    if not sess:
+        raise ValueError("导出会话已失效，请重新导出")
+    out_dir = sess["dir"]
+    folder_name = sess["name"]
+    pages = sess["files"]
+    if not pages:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise ValueError("没有可保存的截图")
+    _write_export_meta(out_dir, sess["meta"], len(pages))
+    zip_path = ""
+    if sess["zip"]:
+        zip_path = _zip_export_dir(out_dir, sess["root"], folder_name)
+    if not sess["noOpen"]:
+        if zip_path:
+            paths.open_in_explorer(os.path.dirname(zip_path), select=zip_path)
+        else:
+            paths.open_in_explorer(out_dir)
+    log.info("流式导出完成 %s：%d 页 -> %s", export_id, len(pages), out_dir)
+    return {
+        "ok": True,
+        "dir": out_dir,
+        "zip": zip_path,
+        "pageCount": len(pages),
+        "message": f"已保存 {len(pages)} 张截图",
+    }
+
+
+def export_abort(payload: dict) -> dict:
+    export_id = payload.get("exportId") or ""
+    with _EXPORT_LOCK:
+        sess = _EXPORT_SESSIONS.pop(export_id, None)
+    if sess and payload.get("remove", True):
+        shutil.rmtree(sess["dir"], ignore_errors=True)
+    return {"ok": True}
+
+
+def export_raw_shots(payload: dict) -> dict:
+    """直接在后端把会话里的原始截图复制到输出目录（避免前端把几百张原图读成 base64）。"""
+    sid = payload.get("sid") or ""
+    session = _sessions.get(sid)
+    if not session or not session.shots:
+        raise ValueError("没有可保存的截图")
+    meta = payload.get("meta") or {}
+    target_root = _resolve_output_root(payload)
+    if not target_root:
+        return {"ok": False, "canceled": True, "message": "已取消保存"}
+    folder_name = _sanitize_name(
+        meta.get("folderName") or f"{meta.get('contact') or '聊天记录'}_{time.strftime('%Y%m%d_%H%M%S')}"
+    )
+    out_dir = _unique_out_dir(target_root, folder_name)
+    os.makedirs(out_dir, exist_ok=True)
+    copied = 0
+    for index, shot in enumerate(session.shots):
+        src = shot.get("path") or ""
+        if not src or not os.path.isfile(src):
+            continue
+        shutil.copyfile(src, os.path.join(out_dir, f"{index + 1:03d}.png"))
+        copied += 1
+    if copied == 0:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise ValueError("没有可保存的截图")
+    _write_export_meta(out_dir, meta, copied)
+    zip_path = ""
+    if payload.get("zip"):
+        zip_path = _zip_export_dir(out_dir, target_root, folder_name)
+    settings.save({"output_dir": target_root})
+    if not payload.get("noOpen"):
+        if zip_path:
+            paths.open_in_explorer(os.path.dirname(zip_path), select=zip_path)
+        else:
+            paths.open_in_explorer(out_dir)
+    return {
+        "ok": True,
+        "dir": out_dir,
+        "zip": zip_path,
+        "pageCount": copied,
+        "message": f"已保存 {copied} 张原始截图",
     }
 
 
@@ -484,7 +671,7 @@ def dispatch(action: str, payload: dict) -> dict:
     if action == "open_folder":
         target = payload.get("path") or ""
         if target and os.path.exists(target):
-            os.startfile(target)  # type: ignore[attr-defined]
+            paths.open_in_explorer(target)
             return {"ok": True}
         return {"ok": False, "message": "文件夹不存在"}
     if action == "update.check":
@@ -507,20 +694,20 @@ def dispatch(action: str, payload: dict) -> dict:
                 "state": bill_module.state()}
     if action == "bill.template.open":
         folder = bill_module.custom_template_dir()
-        try:
-            os.startfile(folder)  # type: ignore[attr-defined]
-        except OSError:
-            pass
+        paths.open_in_explorer(folder)
         return {"ok": True, "path": folder}
     if action == "bill.template.download":
         direction = payload.get("direction") or "expense"
         target_dir = bill_module._output_dir(payload)
         path = bill_module.copy_builtin_template(direction, target_dir)
-        try:
-            os.startfile(os.path.dirname(path))  # type: ignore[attr-defined]
-        except OSError:
-            pass
+        paths.open_in_explorer(os.path.dirname(path), select=path)
         return {"ok": True, "path": path}
+    if action == "bill.template.text":
+        return bill_module.template_text_payload(payload.get("direction") or "expense")
+    if action == "bill.template.save_text":
+        return bill_module.save_template_text_payload(
+            payload.get("direction") or "expense", payload.get("text") or ""
+        )
     if action == "bill.source.remove":
         bill_module.SESSION.remove_source(payload.get("kind") or "")
         return {"ok": True, "state": bill_module.state()}
@@ -552,6 +739,14 @@ def dispatch(action: str, payload: dict) -> dict:
             if sid and not settings.load().get("keep_raw_shots"):
                 drop_session(sid)
         return result
+    if action == "export.begin":
+        return export_begin(payload)
+    if action == "export.finish":
+        return export_finish(payload)
+    if action == "export.abort":
+        return export_abort(payload)
+    if action == "export.raw_shots":
+        return export_raw_shots(payload)
     if action in ("devices", "info", "screencap", "swipe", "tap", "keyevent", "wake", "stayoff",
                   "wlan_ip", "enable_tcpip", "connect", "disconnect", "pair", "mdns"):
         return adb_action(action, payload)

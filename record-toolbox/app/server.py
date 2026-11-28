@@ -248,6 +248,35 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json(result)
 
+    def _handle_export_page(self) -> None:
+        """接收流式导出的单页 PNG（原始字节），直接落盘（避免前端把整份页面攒在内存里）。"""
+        export_id = (self.headers.get("X-Export-Id") or "").strip()
+        try:
+            index = int(self.headers.get("X-Page-Index") or 0)
+        except ValueError:
+            index = 0
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            self._send_json({"ok": False, "error": "页面内容为空"})
+            return
+        data = bytearray()
+        try:
+            while len(data) < length:
+                chunk = self.rfile.read(min(1024 * 1024, length - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            log.debug("导出页上传被客户端中断 %s#%d", export_id, index)
+            return
+        try:
+            result = api.export_page(export_id, index, bytes(data))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("保存导出页失败 %s#%d: %s", export_id, index, exc)
+            self._send_json({"ok": False, "error": str(exc)})
+            return
+        self._send_json(result)
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
@@ -260,6 +289,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if action == "upload_bill":
             self._handle_bill_upload()
+            return
+        if action == "export_page":
+            self._handle_export_page()
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
