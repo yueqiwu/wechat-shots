@@ -560,8 +560,8 @@ def _item_values(row, idx):
     }
 
 
-def build_docx_sections(template_path, sections, out_path):
-    """sections: [{"rows": [...]}, ...]，每个 section 独立表头（用于合并文档）。"""
+def _sections_payload(sections):
+    """把 [{"rows": [...]}, ...] 渲染成模板段落数据。"""
     payload = []
     for section in sections:
         rows = section.get("rows") or []
@@ -572,10 +572,46 @@ def build_docx_sections(template_path, sections, out_path):
                 "want_product": row.get("platform") == PLATFORM_ALIPAY,
             })
         payload.append({"header": _header_values(rows), "items": items})
-    data = _fill_template_content(template_path, payload)
+    return payload
+
+
+def build_docx_sections(template_path, sections, out_path):
+    """sections: [{"rows": [...]}, ...]，每个 section 独立表头（用于合并文档）。"""
+    data = _fill_template_content(template_path, _sections_payload(sections))
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "wb") as fh:
         fh.write(data)
+    return out_path
+
+
+def _sections_text(template_path, sections):
+    """按模板把同一批明细渲染成纯文本（与 DOCX 文案一致，一行一段）。"""
+    payload = _sections_payload(sections)
+    _root, _body, paragraphs, _sect_pr = _load_template(template_path)
+    header_paras, item_templates, footer_paras = _split_template(paragraphs)
+    lines = []
+    for s_index, section in enumerate(payload):
+        if s_index:
+            lines.append("")
+        header_values = section.get("header") or {}
+        for p in header_paras:
+            lines.append(_render_text(_read_paragraph_text(p), header_values))
+        for item in section.get("items") or []:
+            item_t = _pick_item_template(item_templates, item.get("want_product"))
+            lines.append(_render_text(item_t["text"], item.get("values") or {}))
+    if footer_paras:
+        header_values = (payload[0].get("header") if payload else {}) or {}
+        for p in footer_paras:
+            lines.append(_render_text(_read_paragraph_text(p), header_values))
+    return "\r\n".join(line.rstrip() for line in lines) + "\r\n"
+
+
+def build_txt_sections(template_path, sections, out_path):
+    """生成 UTF-8（带 BOM）纯文本，Windows 记事本可直接打开。"""
+    text = _sections_text(template_path, sections)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write(text)
     return out_path
 
 
@@ -830,6 +866,10 @@ def export(payload):
     mode = payload.get("mode") or "split"
     if mode not in ("split", "merge"):
         mode = "split"
+    fmt = str(payload.get("format") or "docx").lower()
+    if fmt not in ("docx", "txt"):
+        fmt = "docx"
+    ext = "docx" if fmt == "docx" else "txt"
     out_dir = _output_dir(payload)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     files = []
@@ -838,10 +878,16 @@ def export(payload):
     def unique_target(name):
         target = os.path.join(out_dir, name)
         index = 1
+        base_name, base_ext = os.path.splitext(name)
         while os.path.exists(target):
             index += 1
-            target = os.path.join(out_dir, "%s_%d.docx" % (os.path.splitext(name)[0], index))
+            target = os.path.join(out_dir, "%s_%d%s" % (base_name, index, base_ext))
         return target, os.path.basename(target)
+
+    def write_sections(sections, target):
+        if fmt == "txt":
+            return build_txt_sections(template_path, sections, target)
+        return build_docx_sections(template_path, sections, target)
 
     for direction in directions:
         if direction not in (DIR_INCOME, DIR_EXPENSE):
@@ -851,7 +897,7 @@ def export(payload):
         if not subset:
             files.append({
                 "direction": direction, "label": label, "count": 0, "amount": "0.00",
-                "path": "", "name": "", "skipped": True, "mode": mode,
+                "path": "", "name": "", "skipped": True, "mode": mode, "format": fmt,
             })
             continue
         template_path, is_custom = resolve_template(direction)
@@ -864,9 +910,9 @@ def export(payload):
                     sections.append({"rows": platform_rows})
             if not sections:
                 continue
-            name = "微信支付宝合并_%s明细_%s.docx" % (label, stamp)
+            name = "微信支付宝合并_%s明细_%s.%s" % (label, stamp, ext)
             target, name = unique_target(name)
-            build_docx_sections(template_path, sections, target)
+            write_sections(sections, target)
             files.append({
                 "direction": direction,
                 "label": label,
@@ -875,7 +921,7 @@ def export(payload):
                 "path": target,
                 "name": name,
                 "skipped": False,
-                "mode": mode,
+                "mode": mode, "format": fmt,
                 "platform": "merged",
                 "platformLabel": "微信+支付宝",
             })
@@ -885,9 +931,9 @@ def export(payload):
                 if not platform_rows:
                     continue
                 platform_label = PLATFORM_FILE_LABEL[platform]
-                name = "%s_%s明细_%s.docx" % (platform_label, label, stamp)
+                name = "%s_%s明细_%s.%s" % (platform_label, label, stamp, ext)
                 target, name = unique_target(name)
-                build_docx(template_path, direction, platform_rows, target, platform=platform)
+                write_sections([{"rows": platform_rows}], target)
                 files.append({
                     "direction": direction,
                     "label": label,
@@ -896,7 +942,7 @@ def export(payload):
                     "path": target,
                     "name": name,
                     "skipped": False,
-                    "mode": mode,
+                    "mode": mode, "format": fmt,
                     "platform": platform,
                     "platformLabel": platform_label,
                 })

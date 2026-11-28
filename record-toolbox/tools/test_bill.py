@@ -149,6 +149,34 @@ def test_export():
     check("合并文档含商品说明", "商品说明：分账-基础软件服务费。" in "\n".join(mtexts))
     check("合并文档含微信段", "我通过微信向对方转账8.00元" in "\n".join(mtexts))
 
+    # TXT 格式：与 Word 同一套模板文案，UTF-8 带 BOM，一行一段
+    txt = bill.export({"directions": ["expense"], "dir": out, "noOpen": True, "format": "txt"})
+    txt_files = [f for f in txt["files"] if not f["skipped"]]
+    check("TXT 分开导出 2 个文件", len(txt_files) == 2 and all(f["name"].endswith(".txt") for f in txt_files),
+          ", ".join(f["name"] for f in txt_files))
+    with open(txt_files[0]["path"], "rb") as fh:
+        raw_txt = fh.read()
+    check("TXT 为 UTF-8 BOM", raw_txt.startswith(b"\xef\xbb\xbf"))
+    alipay_txt = next(f for f in txt_files if f["platformLabel"] == "支付宝")
+    wechat_txt = next(f for f in txt_files if f["platformLabel"] == "微信支付")
+    with open(alipay_txt["path"], encoding="utf-8-sig") as fh:
+        alipay_txt_text = fh.read()
+    with open(wechat_txt["path"], encoding="utf-8-sig") as fh:
+        wechat_txt_text = fh.read()
+    check("TXT 含说明段与明细", "我一共转账" in wechat_txt_text and "交易单号" in wechat_txt_text)
+    check("支付宝 TXT 含商品说明", "商品说明：分账-基础软件服务费。" in alipay_txt_text, alipay_txt_text[:120])
+    check("微信 TXT 不含商品说明", "商品说明" not in wechat_txt_text)
+    merged_txt = bill.export({"directions": ["expense"], "dir": out, "noOpen": True,
+                              "format": "txt", "mode": "merge"})
+    merged_txt_files = [f for f in merged_txt["files"] if not f["skipped"]]
+    check("TXT 合并导出 1 个文件",
+          len(merged_txt_files) == 1 and merged_txt_files[0]["name"].startswith("微信支付宝合并_"),
+          ", ".join(f["name"] for f in merged_txt_files))
+    with open(merged_txt_files[0]["path"], encoding="utf-8-sig") as fh:
+        merged_txt_text = fh.read()
+    check("TXT 合并含两个说明段", merged_txt_text.count("我一共转账") == 2, str(merged_txt_text.count("我一共转账")))
+    check("TXT 合并段间空行", "\n\n" in merged_txt_text)
+
     # excludeIds：未勾选的行不导出
     result = bill.export({"directions": ["expense"], "dir": out, "noOpen": True, "excludeIds": [1, 3]})
     check("excludeIds 生效", all(f["skipped"] is True for f in result["files"]), str([f["skipped"] for f in result["files"]]))
@@ -263,6 +291,13 @@ def test_http():
                   ", ".join(f["name"] for f in merged_files))
         else:
             print("  [skip] 无样例 PDF，跳过上传链路")
+
+        http_txt = post("bill.export", {"directions": ["expense", "income"], "dir": out,
+                                        "noOpen": True, "format": "txt"})
+        http_txt_files = [f for f in http_txt["files"] if not f["skipped"]]
+        check("HTTP TXT 导出 4 个文件",
+              len(http_txt_files) == 4 and all(f["name"].endswith(".txt") for f in http_txt_files),
+              ", ".join(f["name"] for f in http_txt_files))
 
         cleared = post("bill.clear", {})
         check("清空会话", cleared["state"]["hasData"] is False)

@@ -143,6 +143,11 @@ def post(url: str, payload: dict, timeout: float = 120) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def txt_text(path):
+    with open(path, "r", encoding="utf-8-sig") as fh:
+        return fh.read()
+
+
 def docx_text(path: str) -> str:
     document = Document(path)
     parts = [p.text for p in document.paragraphs]
@@ -360,6 +365,43 @@ def main() -> int:
         cdp.js(
             "(() => { const items=[...document.querySelectorAll('.segmented-item')];"
             " const hit=items.find(e=>e.innerText.trim()==='分开导出'); if(hit) hit.click(); return true; })()"
+        )
+        time.sleep(0.3)
+
+        chapter("切换纯文本 TXT 导出")
+        switched_txt = cdp.js(
+            "(() => { const items=[...document.querySelectorAll('.segmented-item')];"
+            " const hit=items.find(e=>e.innerText.trim()==='纯文本 TXT'); if(!hit) return false; hit.click(); return true; })()"
+        )
+        check("切换到「纯文本 TXT」", bool(switched_txt))
+        time.sleep(0.3)
+        cdp.js("document.querySelector('[data-testid=\"bill-export-expense\"]').click(); true")
+        cdp.wait_js(
+            "(() => { const s=window.__RT_E2E_BILL.state();"
+            " return s.resultError || (s.result && s.result.files.some(f=>f.direction==='expense' && /\.txt$/.test(f.name))); })()",
+            240,
+        )
+        err_txt = cdp.js("window.__RT_E2E_BILL.state().resultError")
+        if err_txt:
+            raise RuntimeError(f"TXT 导出失败：{err_txt}")
+        result_txt = cdp.js("window.__RT_E2E_BILL.state().result") or {}
+        files_txt = [f for f in (result_txt.get("files") or []) if not f.get("skipped")]
+        log(f"TXT 导出支出：{[(f.get('name'), f.get('count')) for f in files_txt]}")
+        check("TXT 分开导出 2 个文件", len(files_txt) == 2 and all((f.get("name") or "").endswith(".txt") for f in files_txt),
+              ", ".join(f.get("name") or "" for f in files_txt))
+        wechat_txt = next((f for f in files_txt if "微信支付" in (f.get("name") or "")), None)
+        alipay_txt = next((f for f in files_txt if f.get("name", "").startswith("支付宝_")), None)
+        if wechat_txt and os.path.isfile(wechat_txt.get("path") or ""):
+            wtext = txt_text(wechat_txt["path"])
+            check("微信 TXT 含说明段且无商品说明", "我一共转账" in wtext and "商品说明" not in wtext)
+        if alipay_txt and os.path.isfile(alipay_txt.get("path") or ""):
+            atext = txt_text(alipay_txt["path"])
+            check("支付宝 TXT 含商品说明", "商品说明：" in atext, atext[:120])
+        cdp.shot("13c-bill-export-txt.png")
+        # 切回 Word 格式，供后续收入导出断言
+        cdp.js(
+            "(() => { const items=[...document.querySelectorAll('.segmented-item')];"
+            " const hit=items.find(e=>e.innerText.trim()==='Word 文档'); if(hit) hit.click(); return true; })()"
         )
         time.sleep(0.3)
 

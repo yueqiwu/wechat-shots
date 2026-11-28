@@ -88,9 +88,10 @@ python -m unittest discover -s tests -p "test_*.py"
 
 - `POST /api/upload_bill`：body 为 PDF 原始字节（**不是 JSON**），headers `X-Bill-Kind: wechat|alipay|template`、`X-File-Name: <URL 编码文件名>`；返回 `{ok,state}` 或 `{ok:false,error:"中文错误"}`。kind=template 时按文件名是否含「收入」判定收入/支出模板。
 - `bill.state`：`{ok,hasData,sources:[{kind,name,format,rows}],summary:{total,incomeCount,incomeAmount,expenseCount,expenseAmount,otherCount},platforms:[{platform,label,total,expenseCount,expenseAmount,incomeCount,incomeAmount}],rows:[...],templates:{income:{builtin,custom,customPath,updatedAt,placeholders},expense:{...}},outputDir,exportTip,templateTip}`；`rows[]` 含 `id,platform,time,direction(income|expense|other),amount,counterparty,orderId,merchantOrder,product,type,method,directionLabel`，按时间升序合并、跨平台（`id` 唯一，前端用它做勾选/删除）。
-- `bill.export`：`{directions:["expense","income"], mode:"split"|"merge"(默认 split), excludeIds:[id...], dir?, noOpen?}` → `{ok,dir,files:[{direction,label,count,amount,path,name,platform,platformLabel,mode,skipped}],opened,template:"custom"|"builtin",message}`；「不计收支」不进入收入/支出文档。
-  - split：每个平台一个文档，文件名 `微信支付_支出明细_YYYYmmdd_HHMMSS.docx` / `支付宝_支出明细_…docx`（收入同理）。
-  - merge：同一方向合成一个文档，文件名 `微信支付宝合并_支出明细_…docx`；文档内先支付宝段、后微信段，各自独立表头合计，段间空一行。
+- `bill.export`：`{directions:["expense","income"], mode:"split"|"merge"(默认 split), format:"docx"|"txt"(默认 docx), excludeIds:[id...], dir?, noOpen?}` → `{ok,dir,files:[{direction,label,count,amount,path,name,platform,platformLabel,mode,skipped}],opened,template:"custom"|"builtin",message}`；「不计收支」不进入收入/支出文档。
+  - split：每个平台一个文件，文件名 `微信支付_支出明细_YYYYmmdd_HHMMSS.docx` / `支付宝_支出明细_…docx`（收入同理）；format=txt 时扩展名为 `.txt`。
+  - merge：同一方向合成一个文件，文件名 `微信支付宝合并_支出明细_…docx`；文档内先支付宝段、后微信段，各自独立表头合计，段间空一行。
+  - TXT（format=txt）：与 Word 使用同一套模板文案，一行一段、段间空行；文件为 UTF-8 带 BOM（Windows 记事本可直接打开），文件名扩展名 `.txt`。
 - `bill.clear` → `{ok,state}`；`bill.source.remove`：`{kind}` → `{ok,state}`。
 - `bill.template.download`：`{direction}` → `{ok,path,name}`（返回模板文件路径，前端提示位置）；`bill.template.open`：`{direction}` → `{ok,path}`；`bill.template.reset`：`{direction}` → `{ok,state}`。打开文件/文件夹统一走 `paths.open_in_explorer`（`explorer.exe /select,<文件>`），让已打开的资源管理器窗口立即刷新内容。
 - `bill.template.text`：`{direction}` → `{ok,direction,custom,texts,text,updatedAt,placeholders,templateTip}`（供页面内在线编辑）。

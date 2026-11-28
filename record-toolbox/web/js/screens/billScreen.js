@@ -45,6 +45,7 @@ export async function mount(wrapper, ctx) {
     error: '',
     filter: 'all',
     mode: 'split',       // 'split' 分开导出 | 'merge' 合并导出
+    format: 'docx',      // 'docx' Word 文档 | 'txt' 纯文本
     query: '',
     selected: new Set(),
     busy: false,
@@ -341,12 +342,13 @@ export async function mount(wrapper, ctx) {
         directions: chosen,
         excludeIds,
         mode: state.mode,
+        format: state.format,
         ...(E2E_MODE ? { noOpen: true } : {}),
       });
       state.result = data;
       state.exporting = '';
       render();
-      ui.toast('Word 文档已导出', 'success');
+      ui.toast(state.format === 'txt' ? 'TXT 文本已导出' : 'Word 文档已导出', 'success');
     } catch (error) {
       state.exporting = '';
       state.resultError = (error && error.message) || '导出失败';
@@ -738,17 +740,33 @@ export async function mount(wrapper, ctx) {
         render();
       },
     });
+    const formatSegmented = ui.segmented({
+      items: [{ value: 'docx', label: 'Word 文档' }, { value: 'txt', label: '纯文本 TXT' }],
+      value: state.format,
+      small: true,
+      onChange: (value) => {
+        if (state.format === value) return;
+        state.format = value;
+        state.result = null;
+        state.resultError = '';
+        render();
+      },
+    });
+    const ext = state.format === 'txt' ? 'txt' : 'docx';
     const hint = splitMode
-      ? '分开导出：微信支付、支付宝各生成一个文档，文件名写明平台（如 微信支付_支出明细_时间.docx）。'
-      : '合并导出：同一方向合成一个 Word，文档内按支付宝、微信分段并各自合计；文件名形如 微信支付宝合并_支出明细_时间.docx。';
+      ? `分开导出：微信支付、支付宝各生成一个文件，文件名写明平台（如 微信支付_支出明细_时间.${ext}）。`
+      : `合并导出：同一方向合成一个文件，文档内按支付宝、微信分段并各自合计；文件名形如 微信支付宝合并_支出明细_时间.${ext}。`;
     return ui.sectionCard({
-      title: '导出 Word',
-      desc: '按勾选的明细生成文档，文件名自动带上导出时间；导出后可直接打开所在文件夹。',
+      title: '导出文档',
+      desc: '按勾选的明细生成文件，可选 Word 文档（.docx）或纯文本（.txt）；导出后可直接打开所在文件夹。',
       icon: 'save',
       children: [
         h('div', { class: 'bill-export-mode' },
           h('span', { class: 'bill-export-mode-label' }, '导出方式'),
           modeSegmented),
+        h('div', { class: 'bill-export-mode' },
+          h('span', { class: 'bill-export-mode-label' }, '导出格式'),
+          formatSegmented),
         h('div', { class: 'bill-export-actions' },
           exportButton('expense', '导出支出明细', 'monitor'),
           exportButton('income', '导出收入明细', 'monitor'),
@@ -870,6 +888,7 @@ export async function mount(wrapper, ctx) {
         visible: visibleRows().length,
         hasData: hasData(),
         mode: state.mode,
+        format: state.format,
         result: state.result,
         resultError: state.resultError,
         exporting: state.exporting,
