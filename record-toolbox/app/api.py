@@ -519,7 +519,7 @@ def adb_action(action: str, payload: dict) -> dict:
         return adb_module.list_devices(adb_path)
     # 除无线连接/配对/发现之外，设备操作都先校验 serial 是否仍在线，
     # 只有一个在线设备时自动改用真实 serial（避免保存过失效 serial 后全部报错）。
-    if action in ("connect", "disconnect", "pair", "mdns"):
+    if action in ("connect", "disconnect", "pair", "mdns", "discover_wireless"):
         serial = payload.get("serial") or None
     else:
         serial = adb_module.Adb(adb_path=adb_path).resolve_online(payload.get("serial"))
@@ -595,6 +595,17 @@ def adb_action(action: str, payload: dict) -> dict:
         return {"ok": True, "message": client.pair(host, port, code)}
     if action == "mdns":
         return {"ok": True, "services": client.mdns_services()}
+    if action == "discover_wireless":
+        host = (payload.get("host") or "").strip()
+        try:
+            timeout = float(payload.get("timeout") or 8.0)
+        except (TypeError, ValueError):
+            timeout = 8.0
+        found = client.discover_connect_port(host, timeout)
+        best = None
+        if found.get("host"):
+            best = {key: found.get(key) for key in ("name", "host", "port", "type")}
+        return {"ok": True, "best": best, "services": found.get("services") or []}
     raise ValueError(f"未知的 ADB 操作：{action}")
 
 
@@ -777,7 +788,7 @@ def dispatch(action: str, payload: dict) -> dict:
     if action == "export.raw_shots":
         return export_raw_shots(payload)
     if action in ("devices", "info", "screencap", "swipe", "tap", "keyevent", "wake", "stayoff",
-                  "wlan_ip", "enable_tcpip", "connect", "disconnect", "pair", "mdns"):
+                  "wlan_ip", "enable_tcpip", "connect", "disconnect", "pair", "mdns", "discover_wireless"):
         return adb_action(action, payload)
     if action == "log.write":
         log.info("[frontend] %s", payload.get("message") or "")

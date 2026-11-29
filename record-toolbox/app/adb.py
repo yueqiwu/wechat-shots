@@ -335,9 +335,15 @@ class Adb:
         out = self.text(["connect", f"{host}:{port}"], timeout=30)
         text = out.strip()
         if "cannot" in text or "failed" in text or "unable" in text:
-            raise AdbError(
-                f"无线连接失败：{text}。请确认手机与电脑在同一 Wi-Fi，且无线调试或 5555 端口已开启。"
-            )
+            hint = "请确认手机与电脑连接在同一个 Wi-Fi。"
+            lowered = text.lower()
+            if "10061" in text or "refused" in lowered or port == 5555:
+                hint = (
+                    "端口可能填成了 5555：手机「无线调试」页面上显示的端口是动态端口（例如 192.168.0.107:43361，"
+                    "请填冒号后面的数字）。5555 只有在 USB 连接后点「开启无线调试」的方式才可用。"
+                    "也可以点「自动发现并连接」让程序自己找。"
+                )
+            raise AdbError(f"无线连接失败：{text}。{hint}")
         return text
 
     def disconnect(self, host: str, port: int = 5555) -> None:
@@ -352,6 +358,34 @@ class Adb:
         if "Successfully paired" not in text and "successfully paired" not in text.lower():
             raise AdbError(f"配对失败：{text or '没有返回结果'}。请确认配对码与端口来自同一个「与设备配对」弹窗。")
         return text
+
+    def discover_connect_port(self, host: str = "", timeout: float = 8.0) -> dict:
+        """轮询 mDNS，寻找可用于「连接」的无线调试端口。
+
+        返回 {"name","host","port","type","services"}（找到时）或 {"services": [...]}。
+        """
+        deadline = time.time() + max(1.0, float(timeout))
+        last: list[dict] = []
+        while True:
+            try:
+                services = [item for item in self.mdns_services() if item.get("type") == "connect"]
+            except AdbError:
+                services = []
+            last = services
+            if host:
+                matched = [item for item in services if item.get("host") == host]
+                if matched:
+                    found = dict(matched[0])
+                    found["services"] = services
+                    return found
+            elif services:
+                found = dict(services[0])
+                found["services"] = services
+                return found
+            if time.time() >= deadline:
+                break
+            time.sleep(0.6)
+        return {"services": last}
 
     def mdns_services(self) -> list[dict]:
         """`adb mdns services` 输出解析，用于自动发现配对/连接端口。"""
@@ -368,7 +402,8 @@ class Adb:
             if len(parts) < 2:
                 continue
             name = parts[0]
-            endpoint = parts[1] if len(parts) > 1 else ""
+            # `adb mdns services` 输出三列：名称、服务类型、地址:端口（用制表符分隔）
+            endpoint = parts[2] if len(parts) > 2 else parts[1] if len(parts) > 1 else ""
             match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})", endpoint)
             if not match:
                 continue

@@ -254,3 +254,11 @@ export function shotUrl(sid, shotId)              // /media/shot/...
 - 默认导出目录 `paths.default_export_dir()`：默认 `安装目录/导出`；设置项 `output_dir` 非空且有效时优先使用；**导出后不再自动改写 `settings.output_dir`**。
 - 升级迁移：`paths.ensure_dirs()` 首次运行会把旧 `%LOCALAPPDATA%\RecordToolbox` 里的 settings.json（丢弃指向临时目录的 output_dir）与自定义模板复制过来。
 - `state.app` 额外包含 `installDir`、`defaultExportDir`（`dataDir` 原有）。
+
+### 无线连接（1.0.15）
+
+- `discover_wireless`：`{host?: string, timeout?: number}` → `{ok, best: {name,host,port,type}|null, services: [...]}`；后端轮询 `adb mdns services`（最多 timeout 秒，默认 8），优先返回与 `host` 匹配的 `_adb-tls-connect._tcp` 服务。
+- `connect` 失败时错误文案要提示「手机『无线调试』页面显示的动态端口（不是 5555）」，并在端口为 5555 或被拒绝（10061）时给出同样提示。
+- `pair` 成功后前端自动调用 `discover_wireless`（host=配对 IP）再 `connect`；也提供「自动发现并连接」按钮（无 host、扫到第一台即可）。
+- `adb mdns services` 输出为三列（名称、类型、地址:端口，制表符分隔），解析时必须取第 3 列的 `IP:端口`。
+

@@ -329,7 +329,7 @@ export function mount(root, ctx) {
   /* 默认直接保存每屏截图；打开「自动拼接成长图（高级）」后记住这个选择。 */
   if ((ctx.state.settings || {}).auto_stitch === true) exportOpts.stitch = true;
   const wireless = {
-    ip: '', connectHost: '', connectPort: '5555',
+    ip: '', connectHost: '', connectPort: '',
     pairHost: '', pairPort: '', pairCode: '',
     services: [], message: '', scanLoading: false,
   };
@@ -577,14 +577,17 @@ export function mount(root, ctx) {
       wireless.message ? h('div', { class: 'wireless-message' }, icon('info', 15), h('span', {}, wireless.message)) : null);
 
     const connectHostField = field({ label: '手机 IP', value: wireless.connectHost, placeholder: '例如 192.168.1.5', onInput: (value) => { wireless.connectHost = value; } });
-    const connectPortField = field({ label: '端口', value: wireless.connectPort, placeholder: '5555', inputmode: 'numeric', maxlength: 5, onInput: (value) => { wireless.connectPort = value; } });
+    const connectPortField = field({ label: '端口', value: wireless.connectPort, placeholder: '「无线调试」页面显示的端口（不是 5555）', inputmode: 'numeric', maxlength: 5, onInput: (value) => { wireless.connectPort = value; } });
     const connectBtn = button({ label: '连接无线设备', icon: 'link', size: 'sm', onClick: connectWireless });
+    connectBtn.setAttribute('data-testid', 'adb-wireless-connect');
+    const autoBtn = button({ label: '自动发现并连接', icon: 'wifi', size: 'sm', variant: 'primary', onClick: autoDiscoverAndConnect });
+    autoBtn.setAttribute('data-testid', 'adb-wireless-auto');
 
     const method3 = h('div', { class: 'wireless-block' },
       h('div', { class: 'wireless-title' }, '连接无线设备'),
-      h('p', { class: 'wireless-desc' }, '填写手机「无线调试」页面上显示的 IP 和端口，点连接即可。手机和电脑要连同一个 Wi-Fi。'),
+      h('p', { class: 'wireless-desc' }, '端口填手机「无线调试」页面显示的端口（动态端口，不是 5555）；手机和电脑要连同一个 Wi-Fi。不知道端口就点「自动发现并连接」。'),
       h('div', { class: 'pair-grid pair-grid-two' }, connectHostField, connectPortField),
-      h('div', { class: 'wireless-actions' }, connectBtn));
+      h('div', { class: 'wireless-actions' }, autoBtn, connectBtn));
 
     return sectionCard({
       title: '无线连接',
@@ -618,12 +621,46 @@ export function mount(root, ctx) {
     } catch (error) { /* api 已提示 */ }
   }
 
+  async function discoverWireless(host = '', timeout = 8) {
+    const response = await api('discover_wireless', { host, timeout }, { silent: true });
+    const best = response.best || null;
+    if (best) {
+      wireless.connectHost = best.host;
+      wireless.connectPort = String(best.port);
+      wireless.services = response.services || wireless.services;
+    }
+    return best;
+  }
+
+  async function autoDiscoverAndConnect() {
+    try {
+      toast('正在扫描同一 Wi-Fi 下的无线调试设备…', 'info');
+      const best = await discoverWireless('', 10);
+      render();
+      if (!best) {
+        toast('没有发现可连接的无线调试设备：请确认手机已开启「无线调试」，手机和电脑连同一个 Wi-Fi。', 'error');
+        return;
+      }
+      toast('找到 ' + best.host + ':' + best.port + '，正在连接…', 'info');
+      await connectWireless();
+    } catch (error) { /* api 已提示 */ }
+  }
+
   async function connectWireless() {
     const host = (wireless.connectHost || '').trim();
-    const port = Number(wireless.connectPort) || 5555;
+    const portText = String(wireless.connectPort || '').trim();
     if (!host) {
       toast('请填写手机 IP 地址', 'error');
-      return;
+      return false;
+    }
+    if (!portText) {
+      toast('请填手机「无线调试」页面显示的端口（不是 5555）', 'error');
+      return false;
+    }
+    const port = Number(portText);
+    if (!port || port <= 0 || port > 65535) {
+      toast('端口应为 1~65535 的数字', 'error');
+      return false;
     }
     try {
       const response = await api('connect', { host, port });
@@ -632,7 +669,10 @@ export function mount(root, ctx) {
       const match = getDevices().find((item) => item.online && String(item.serial).indexOf(host) === 0);
       if (match) ctx.setActiveSerial(match.serial);
       render();
-    } catch (error) { /* api 已提示 */ }
+      return true;
+    } catch (error) {
+      return false;
+    }
   }
 
   async function submitPair() {
@@ -649,11 +689,26 @@ export function mount(root, ctx) {
     }
     try {
       await api('pair', { host, port, code });
-      wireless.message = '配对成功！请在手机「无线调试」页面查看 IP 和端口，填入下面的「连接无线设备」后点「连接」。';
       wireless.connectHost = host;
-      if (!wireless.connectPort) wireless.connectPort = '5555';
+      wireless.message = '配对成功，正在查找连接端口…';
       render();
       toast('配对成功', 'success');
+      let best = null;
+      try {
+        best = await discoverWireless(host, 8);
+      } catch (error) { /* 忽略扫描失败 */ }
+      if (!best) {
+        wireless.message = '配对成功，但没有自动找到连接端口。请在手机「无线调试」页面查看「IP 地址和端口」，把冒号后面的端口填到下面「连接无线设备」再点连接（不是 5555），或点「自动发现并连接」。';
+        render();
+        return;
+      }
+      wireless.message = '配对成功，已找到连接端口 ' + best.port + '，正在连接…';
+      render();
+      const ok = await connectWireless();
+      wireless.message = ok
+        ? '配对并连接成功，可以开始导出截图了。'
+        : '配对成功，但自动连接失败：请在手机「无线调试」页面确认端口，或点「自动发现并连接」重试。';
+      render();
     } catch (error) { /* api 已提示 */ }
   }
 
@@ -679,12 +734,15 @@ export function mount(root, ctx) {
     if (service.type === 'pairing') {
       wireless.pairHost = service.host;
       wireless.pairPort = String(service.port);
-    } else {
-      wireless.connectHost = service.host;
-      wireless.connectPort = String(service.port);
+      render();
+      toast('已填入配对地址，请打开手机「使用配对码配对设备」弹窗后填配对码', 'success');
+      return;
     }
+    wireless.connectHost = service.host;
+    wireless.connectPort = String(service.port);
     render();
-    toast('已填入发现的设备地址', 'success');
+    toast('发现 ' + service.host + ':' + service.port + '，正在连接…', 'info');
+    connectWireless();
   }
 
   /* ---------------- 导出页 ---------------- */
