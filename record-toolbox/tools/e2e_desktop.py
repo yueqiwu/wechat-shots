@@ -347,11 +347,11 @@ def scenario_static(cdp: CDP, port: int, out_dir: str) -> None:
       const hit=[...document.querySelectorAll('button,div')].find(e=>e.innerText&&e.innerText.includes('手机截图导出')); if(hit){hit.click();return true;} return false; })()""")
     time.sleep(1.2)
     # 先注入截图再切到「导出截图」页：该页渲染时会检查注入的截图来启用「开始导出」按钮。
-    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; true")
+    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; window.__RT_STITCH = true; true")
     cdp.js("""(() => { const b=document.querySelector('[data-testid="adb-tab-export"]'); if(b){b.click();return true;}
       const hit=[...document.querySelectorAll('button,div,span')].find(e=>e.innerText&&e.innerText.trim()==='导出截图'); if(hit){hit.click();return true;} return false; })()""")
     time.sleep(0.8)
-    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; true")
+    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; window.__RT_STITCH = true; true")
     chunk = int(os.environ.get("RTB_E2E_CHUNK", "0") or 0)
     if chunk >= 3:
         cdp.js(f"window.__RT_CHUNK_SHOTS = {chunk}; true")
@@ -422,7 +422,7 @@ def scenario_adb_raw(cdp: CDP, port: int, out_dir: str) -> None:
     cdp.js("""(() => { const el=document.querySelector('[data-testid="home-card-adb"]'); if(el){el.click();return true;}
       const hit=[...document.querySelectorAll('button,div')].find(e=>e.innerText&&e.innerText.includes('手机截图导出')); if(hit){hit.click();return true;} return false; })()""")
     time.sleep(1.2)
-    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; true")
+    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; window.__RT_STITCH = true; true")
     cdp.js("""(() => { const b=document.querySelector('[data-testid="adb-tab-export"]'); if(b){b.click();return true;}
       const hit=[...document.querySelectorAll('button,div,span')].find(e=>e.innerText&&e.innerText.trim()==='导出截图'); if(hit){hit.click();return true;} return false; })()""")
     time.sleep(0.8)
@@ -440,9 +440,9 @@ def scenario_adb_raw(cdp: CDP, port: int, out_dir: str) -> None:
             cdp.shot("s4-e2e-raw-error.png")
             raise RuntimeError("只保存原始截图出现错误：" + txt[:1200])
     cdp.shot("s4-e2e-raw-result.png")
-    if '原始截图' not in txt:
-        raise RuntimeError("结果页没有出现「原始截图」字样：" + txt[:800])
-    log(f"原始截图保存完成 {time.time() - t0:.1f}s")
+    if '截图已保存' not in txt and '原始截图' not in txt:
+        raise RuntimeError("结果页没有出现「截图已保存」字样：" + txt[:800])
+    log(f"每屏截图保存完成 {time.time() - t0:.1f}s")
 
     cdp.js("""(() => { const b=document.querySelector('[data-testid="export-save"]'); if(b){b.click();return true;} return false; })()""")
     time.sleep(2.5)

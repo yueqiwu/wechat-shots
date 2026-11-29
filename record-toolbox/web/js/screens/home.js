@@ -52,7 +52,7 @@ export function mount(root, ctx) {
         tone: 'blue',
         iconName: 'smartphone',
         title: '手机截图导出',
-        desc: '连接手机自动滚动截图，相邻截图保留少量重叠（约 10%～25%，自动调整），输出时自动去重。',
+        desc: '连接手机自动滚屏截图，相邻截图保留约 20%～30% 重叠；自动去重拼接成连续长图，张数不设上限。',
         tags: ['USB 调试', '无线调试', '自动拼接'],
         badge: '推荐',
         testid: 'home-card-adb',

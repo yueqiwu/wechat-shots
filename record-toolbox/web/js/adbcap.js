@@ -288,7 +288,7 @@ function pickCropFrames(count) {
   return out;
 }
 
-const OVERLAP_MSG = '截图重叠不足或内容重复，无法拼接。请放慢滚动速度、让相邻截图保留少量重叠（约 10%～25%）后重试。';
+const OVERLAP_MSG = '截图重叠不足或内容重复，无法拼接。请放慢滚动速度、让相邻截图保留少量重叠（约 20%～30%）后重试。';
 
 /**
  * 静态截图分析：analyze(static) + 坏帧比例/重复截图校验 + 固定 UI 栏检测。

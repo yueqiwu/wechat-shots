@@ -23,8 +23,8 @@ const CHAT_BOTTOM_RATIO = 0.10; // 预估输入框高度（仅用于粗略统计
    起点落进标题栏（不可滚动区域）时整段滑动会被系统忽略、页面纹丝不动。 */
 const SWIPE_START_RATIO = 0.14;    // 手势起点（状态栏 + 标题栏以下）
 const SWIPE_BOTTOM_RATIO = 0.12;   // 手势终点距屏幕底部的安全距离（输入框区域）
-const SWIPE_STEP_RATIO = 0.62;     // 单次滑动覆盖聊天区高度的初始比例（约 38% 重叠，之后按实测自动调整）
-const TARGET_OVERLAP_RATIO = 0.3;  // 自适应目标：相邻截图保留约 30% 重叠
+const SWIPE_STEP_RATIO = 0.72;     // 单次滑动覆盖聊天区高度的初始比例（约 28% 重叠，之后按实测自动调整）
+const TARGET_OVERLAP_RATIO = 0.25; // 自适应目标：相邻截图保留约 25% 重叠（20%～30% 区间）
 const MIN_TRAVEL_RATIO = 0.35;     // 自适应滑动比例下限
 const MAX_TRAVEL_RATIO = 0.9;      // 自适应滑动比例上限
 const MIN_SCROLL_NATIVE_RATIO = 0.05; // 位移小于聊天区高度的 5% 视为「没有滚动」
@@ -324,7 +324,7 @@ export function mount(root, ctx) {
   let deviceLoading = false;
 
   let engine = { stitch: null, adbcap: null, status: 'loading' };
-  const exportOpts = { contact: '', stopMode: 'auto', zip: false, rawOnly: false };
+  const exportOpts = { contact: '', stopMode: 'auto', zip: false, stitch: true };
   const wireless = {
     ip: '', connectHost: '', connectPort: '5555',
     pairHost: '', pairPort: '', pairCode: '',
@@ -780,11 +780,11 @@ export function mount(root, ctx) {
       checked: exportOpts.zip,
       onChange: (checked) => { exportOpts.zip = checked; },
     });
-    const rawSwitch = switchRow({
-      label: '只保存原始截图（不拼接）',
-      desc: '采集完成后直接保存每一屏原始图片，不做裁剪和长图拼接；适合先备份，或拼接失败时兜底。',
-      checked: exportOpts.rawOnly,
-      onChange: (checked) => { exportOpts.rawOnly = checked; },
+    const stitchSwitch = switchRow({
+      label: '只保存每屏截图（不拼接）',
+      desc: '采集完成后直接保存每一屏原始图片，不做裁剪和长图拼接；适合先备份，或拼接失败时兜底。默认关闭（自动拼接成长图）。',
+      checked: !exportOpts.stitch,
+      onChange: (checked) => { exportOpts.stitch = !checked; },
     });
     const cropSwitch = switchRow({
       label: '自动裁掉状态栏与输入框',
@@ -795,7 +795,7 @@ export function mount(root, ctx) {
 
     const optionsCard = sectionCard({
       title: '导出选项',
-      desc: '截图之间保留少量重叠（约 10%～25%，自动调整），输出时自动去重，保证内容连续不重复。',
+      desc: '截图之间保留少量重叠（约 20%～30%，自动调整），输出时自动去重，保证内容连续不重复。',
       icon: 'scan',
       children: [
         notes.length ? h('div', { class: 'export-notes' }, ...notes) : null,
@@ -806,7 +806,7 @@ export function mount(root, ctx) {
             h('div', { class: 'setting-desc' }, '自动判断：连续两屏内容几乎相同就停止；手动：由你点停止。')),
           h('div', { class: 'setting-control' }, stopSeg)),
         h('div', { class: 'settings-divider' }),
-        rawSwitch,
+        stitchSwitch,
         h('div', { class: 'settings-divider' }),
         zipSwitch,
         cropSwitch,
@@ -898,7 +898,10 @@ export function mount(root, ctx) {
   async function startExport() {
     if (busy) return;
     const e2eUrls = e2eShotDataUrls();
-    const rawOnlyRun = exportOpts.rawOnly || (E2E_MODE && window.__RT_RAW_ONLY === true);
+    const e2eForceRaw = E2E_MODE && window.__RT_RAW_ONLY === true;
+    const e2eForceStitch = E2E_MODE && window.__RT_STITCH === true;
+    /* 默认自动拼接；勾选「只保存每屏截图（不拼接）」或 E2E raw 标记时直接保存。 */
+    const stitchRun = !e2eForceRaw && (e2eForceStitch || Boolean(exportOpts.stitch));
     const device = getActiveDevice();
     if (!device && !e2eUrls) {
       toast('请先连接手机', 'error');
@@ -931,12 +934,12 @@ export function mount(root, ctx) {
         const newest = shots[0];
         capture.lastShot = newest || null;
         capture.chatHeight = newest ? Math.max(200, (newest.height || 0) * (1 - 0.11 - 0.10)) : 0;
-        appendRunLog(`已准备好 ${shots.length} 屏截图，` + (rawOnlyRun ? '按设置只保存原始截图。' : '开始分析拼接。'));
+        appendRunLog(`已准备好 ${shots.length} 屏截图，` + (stitchRun ? '开始分析拼接。' : '直接保存每屏截图。'));
         updateRunningUI();
         capture.elapsed = Date.now() - capture.startedAt;
         const restoreFetch = installE2EShotFetch(e2eUrls);
         try {
-          if (rawOnlyRun) {
+          if (!stitchRun) {
             await saveRawShots();
           } else {
             await runProcessing();
@@ -1106,8 +1109,8 @@ export function mount(root, ctx) {
         updateRunningUI();
       }
       capture.elapsed = Date.now() - capture.startedAt;
-      if (rawOnlyRun) {
-        appendRunLog('采集完成，按设置只保存原始截图（不做拼接）。');
+      if (!stitchRun) {
+        appendRunLog('采集完成，按设置直接保存每屏截图（不做拼接）。');
         await saveRawShots();
       } else {
         runProcessing();
@@ -1152,7 +1155,7 @@ export function mount(root, ctx) {
         h('div', { class: 'running-preview-hint' }, '请保持手机亮屏，不要操作手机。')),
       h('p', { class: 'running-tip' },
         icon('info', 14),
-        h('span', {}, '停止后会立即开始自动拼接；到顶时会自动停止。')));
+        h('span', {}, '停止后会按当前设置处理（默认自动拼接；勾选「只保存每屏截图」时直接保存）；到顶时会自动停止。')));
 
     const logCard = h('section', { class: 'card section log-card' },
       h('div', { class: 'section-head' },
@@ -1245,14 +1248,14 @@ export function mount(root, ctx) {
     if (shots.length < 3) {
       busy = null;
       ctx.clearLeaveGuard && ctx.clearLeaveGuard();
-      setupError = `这次只截到 ${shots.length} 屏就停止了（${capture.stopReason || '连续两屏内容几乎没有变化'}）。请确认微信聊天窗口可以正常上下滑动，并让相邻截图保留少量重叠（约 10%～25%）后再试。`;
+      setupError = `这次只截到 ${shots.length} 屏就停止了（${capture.stopReason || '连续两屏内容几乎没有变化'}）。请确认微信聊天窗口可以正常上下滑动，并让相邻截图保留少量重叠（约 20%～30%）后再试。`;
       if (typeof ctx.reportError === 'function') ctx.reportError('截图数量不足：' + setupError);
       publishDebug({ error: setupError });
       renderResultError({
         title: '截图数量不足',
         actions: [
           button({ label: '重新导出', size: 'sm', variant: 'primary', onClick: resetExport }),
-          shots.length ? button({ label: '保存原始截图', size: 'sm', onClick: () => saveRawShots() }) : null,
+          shots.length ? button({ label: '保存已采集截图', size: 'sm', onClick: () => saveRawShots() }) : null,
           button({ label: '返回导出设置', size: 'sm', onClick: () => { setupError = ''; tab = 'export'; renderExport(); } }),
         ].filter(Boolean),
       });
@@ -1718,16 +1721,16 @@ export function mount(root, ctx) {
     const header = h('div', { class: 'result-head' },
       h('div', { class: 'result-icon' }, icon('checkCircle', 34)),
       h('div', { class: 'result-text' },
-        h('h2', { class: 'result-title' }, isRaw ? '原始截图已保存' : '导出完成'),
+        h('h2', { class: 'result-title' }, isRaw ? '截图已保存' : '导出完成'),
         h('p', { class: 'result-sub' }, (isRaw
-          ? `共 ${result.pageCount} 张原始截图，未裁剪、未拼接`
+          ? `共 ${result.pageCount} 张截图，未裁剪、未拼接（相邻约 20%～30% 重叠）`
           : `共生成 ${result.pageCount} 页截图`)
           + (exportOpts.contact ? `，导出对象：${exportOpts.contact}` : '')
           + (saved && saved.dir ? '，已自动保存到电脑。' : ''))));
 
     const metaRows = result.stopReason
       ? banner({ kind: 'info', title: '提前结束', message: result.stopReason })
-      : (isRaw ? banner({ kind: 'warn', title: '当前是原始截图', message: '保存的是每一屏未经裁剪、未拼接的原始截图；拼接失败或用「只保存原始截图」时可用它兜底备份。' }) : null);
+      : (isRaw ? banner({ kind: 'warn', title: '当前是每屏截图', message: '保存的是每一屏未经裁剪、未拼接的截图（相邻保留约 20%～30% 重叠）；可在导出选项里取消勾选「只保存每屏截图（不拼接）」后重新导出长图。' }) : null);
 
     const savedRow = saved && saved.dir
       ? h('div', { class: 'result-saved' },
@@ -1742,12 +1745,14 @@ export function mount(root, ctx) {
       savedRow,
       h('div', { class: 'result-actions' }, ...actionButtons),
       h('p', { class: 'result-hint' }, isRaw
-        ? '原始截图已按聊天时间从旧到新编号保存在电脑上，可随时再导入其他工具处理。'
+        ? '每屏截图已按聊天时间从旧到新编号保存在电脑上，可随时再导入其他工具处理。'
         : '截图在生成时已自动保存到电脑，按聊天时间从旧到新编号。'));
 
     const thumbsCard = sectionCard({
-      title: '页面预览',
-      desc: `共 ${result.pages.length} 页` + (result.pages.length > 30 ? '，仅预览前 30 页' : ''),
+      title: isRaw ? '截图预览' : '页面预览',
+      desc: isRaw
+        ? `共 ${result.pages.length} 张` + (result.pages.length > 30 ? '，仅预览前 30 张' : '')
+        : `共 ${result.pages.length} 页` + (result.pages.length > 30 ? '，仅预览前 30 页' : ''),
       icon: 'image',
       children: [thumbsGrid(result.pages, { limit: 30 })],
     });
@@ -1759,7 +1764,7 @@ export function mount(root, ctx) {
     busy = null;
     const title = options.title || '拼接失败';
     const rawBtn = shots.length
-      ? button({ label: '保存原始截图', size: 'sm', onClick: () => saveRawShots() })
+      ? button({ label: '保存已采集截图', size: 'sm', onClick: () => saveRawShots() })
       : null;
     const actions = options.actions || [
       button({ label: '重试拼接', size: 'sm', variant: 'primary', onClick: () => { setupError = ''; runProcessing(); } }),
