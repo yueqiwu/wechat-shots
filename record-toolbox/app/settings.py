@@ -21,6 +21,7 @@ DEFAULTS: dict = {
     "video_refine_rounds": 2,     # 补采轮数（低配电脑默认更省）
     "max_shots": 0,               # ADB 截图张数上限，0 = 不限制
     "keep_raw_shots": False,      # 是否保留原始截图
+    "auto_stitch": False,         # 手机截图导出：是否自动拼接成长图（默认直接保存每屏截图）
 }
 
 

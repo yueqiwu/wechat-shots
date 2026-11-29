@@ -16,7 +16,7 @@ import sys
 
 APP_NAME = "笔录工具箱"
 APP_ID = "RecordToolbox"
-VERSION = "1.0.12"
+VERSION = "1.0.13"
 
 _MIGRATED = False
 

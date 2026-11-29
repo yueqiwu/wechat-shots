@@ -386,6 +386,30 @@ export async function analyzeShots(sid, shots, options = {}, onProgress) {
 }
 
 /**
+ * 只做「固定 UI 栏」检测（不拼接）：用于「只保存每屏截图」时把状态栏/标题栏/输入框裁掉。
+ * sid/shots 与 analyzeShots 相同（shots 最新→最旧）；返回 {topPx,botPx,...}|null。
+ */
+export async function detectCropForSession(sid, shots) {
+  const list = Array.isArray(shots) ? shots : [];
+  if (!sid || list.length < 2) return null;
+  const provider = new ShotProvider(sid, list);
+  const picks = pickCropFrames(provider.frameCount);
+  const got = await provider.sample(picks);
+  if (!got.length) return null;
+  const frameWidth = provider.frameWidth() || (got[0] && got[0].width) || 0;
+  const frameHeight = provider.frameHeight() || (got[0] && got[0].height) || 0;
+  if (!frameWidth || !frameHeight) return null;
+  const items = got.map((g) => ({
+    gray: g.gray,
+    width: g.width,
+    height: g.height,
+    pxWidth: frameWidth,
+    pxHeight: frameHeight,
+  }));
+  return detectCropFromShots(items);
+}
+
+/**
  * 截掉 plan 顶部 skipPx 像素（用于分段导出时去掉与上一段重复的窗口首帧）。
  * 返回新的 plan（cuts 调整），若整段都在跳过区域则返回 null。
  */

@@ -318,13 +318,16 @@ export function mount(root, ctx) {
   let saving = false;
   let setupError = '';
   let procPhase = '正在准备…';
+  let procTitle = '正在拼接长图';
   let procProgress = 0;
   let procLog = [];
   let procEngineMissing = false;
   let deviceLoading = false;
 
   let engine = { stitch: null, adbcap: null, status: 'loading' };
-  const exportOpts = { contact: '', stopMode: 'auto', zip: false, stitch: true };
+  const exportOpts = { contact: '', stopMode: 'auto', zip: false, stitch: false };
+  /* 默认直接保存每屏截图；打开「自动拼接成长图（高级）」后记住这个选择。 */
+  if ((ctx.state.settings || {}).auto_stitch === true) exportOpts.stitch = true;
   const wireless = {
     ip: '', connectHost: '', connectPort: '5555',
     pairHost: '', pairPort: '', pairCode: '',
@@ -389,7 +392,7 @@ export function mount(root, ctx) {
         h('h1', { class: 'page-title' }, '手机截图导出'),
         h('p', { class: 'page-sub' }, device
           ? `已连接 ${device.model || '手机'}，可以开始导出。`
-          : '连接手机后自动滚动截图，自动去重并分页输出。')));
+          : '连接手机后自动滚动截图；默认直接保存每屏截图，也可自动拼接成长图。')));
   }
 
   function shell(children) {
@@ -781,10 +784,14 @@ export function mount(root, ctx) {
       onChange: (checked) => { exportOpts.zip = checked; },
     });
     const stitchSwitch = switchRow({
-      label: '只保存每屏截图（不拼接）',
-      desc: '采集完成后直接保存每一屏原始图片，不做裁剪和长图拼接；适合先备份，或拼接失败时兜底。默认关闭（自动拼接成长图）。',
-      checked: !exportOpts.stitch,
-      onChange: (checked) => { exportOpts.stitch = !checked; },
+      label: '自动拼接成长图（高级）',
+      desc: '默认直接保存每屏截图（相邻约 20%～30% 重叠，可裁掉状态栏与输入框）；打开后会把多屏拼成一张连续长图（会记住这个选择）。',
+      checked: exportOpts.stitch,
+      onChange: (checked) => {
+        exportOpts.stitch = checked;
+        ctx.saveSettings({ auto_stitch: checked }).catch(() => {});
+        renderExport();
+      },
     });
     const cropSwitch = switchRow({
       label: '自动裁掉状态栏与输入框',
@@ -795,7 +802,7 @@ export function mount(root, ctx) {
 
     const optionsCard = sectionCard({
       title: '导出选项',
-      desc: '截图之间保留少量重叠（约 20%～30%，自动调整），输出时自动去重，保证内容连续不重复。',
+      desc: '默认直接保存每屏截图，相邻截图保留约 20%～30% 重叠；需要连续长图时可打开「自动拼接成长图」。',
       icon: 'scan',
       children: [
         notes.length ? h('div', { class: 'export-notes' }, ...notes) : null,
@@ -825,7 +832,7 @@ export function mount(root, ctx) {
     const startCard = h('div', { class: 'card start-card' },
       h('div', { class: 'start-head' },
         h('div', { class: 'start-title' }, '开始自动截图'),
-        h('div', { class: 'start-desc' }, '程序会从最新消息开始，自动向下滑动截取更早的聊天记录，然后自动拼接去重。')),
+        h('div', { class: 'start-desc' }, '程序会从最新消息开始，自动向下滑动截取更早的聊天记录，默认直接保存每屏截图（也可再选择拼成长图）。')),
       steps,
       startBtn,
       h('p', { class: 'start-hint' },
@@ -900,7 +907,7 @@ export function mount(root, ctx) {
     const e2eUrls = e2eShotDataUrls();
     const e2eForceRaw = E2E_MODE && window.__RT_RAW_ONLY === true;
     const e2eForceStitch = E2E_MODE && window.__RT_STITCH === true;
-    /* 默认自动拼接；勾选「只保存每屏截图（不拼接）」或 E2E raw 标记时直接保存。 */
+    /* 默认直接保存每屏截图；打开「自动拼接成长图」或 E2E stitch 标记时拼接。 */
     const stitchRun = !e2eForceRaw && (e2eForceStitch || Boolean(exportOpts.stitch));
     const device = getActiveDevice();
     if (!device && !e2eUrls) {
@@ -1155,7 +1162,7 @@ export function mount(root, ctx) {
         h('div', { class: 'running-preview-hint' }, '请保持手机亮屏，不要操作手机。')),
       h('p', { class: 'running-tip' },
         icon('info', 14),
-        h('span', {}, '停止后会按当前设置处理（默认自动拼接；勾选「只保存每屏截图」时直接保存）；到顶时会自动停止。')));
+        h('span', {}, '停止后会按当前设置处理（默认直接保存每屏截图；打开「自动拼接成长图」时拼接）；到顶时会自动停止。')));
 
     const logCard = h('section', { class: 'card section log-card' },
       h('div', { class: 'section-head' },
@@ -1226,6 +1233,18 @@ export function mount(root, ctx) {
 
   function requestStop() {
     if (!busy) return;
+    if (busy === 'saving') {
+      cancelled = true;
+      if (activeSaver) {
+        activeSaver.abort(true).catch(() => {});
+        activeSaver = null;
+      }
+      busy = null;
+      procTitle = '正在拼接长图';
+      render();
+      toast('已取消保存', 'info');
+      return;
+    }
     stopRequested = true;
     if (busy === 'processing') cancelled = true;
     updateRunningPhase('正在停止…');
@@ -1459,7 +1478,7 @@ export function mount(root, ctx) {
     const children = [
       h('div', { class: 'processing-head' },
         spinner('', 20),
-        h('div', { class: 'processing-text' }, h('div', { class: 'processing-title' }, '正在拼接长图'), phaseEl)),
+        h('div', { class: 'processing-text' }, h('div', { class: 'processing-title' }, procTitle), phaseEl)),
       progress.el,
       h('div', { class: 'processing-foot' }, percentEl, cancelBtn),
     ];
@@ -1573,6 +1592,128 @@ export function mount(root, ctx) {
         label: pad3(index + 1) + ' 页',
       }));
       const useE2E = E2E_MODE && (!sid || sid === E2E_SHOT_SID);
+
+      /* 真机「只保存每屏截图」：若开启了自动裁剪，先识别状态栏/标题栏/输入框，逐屏裁切后流式保存。 */
+      if (!useE2E && settings().crop_status_input !== false && shots.length) {
+        const modules = await loadEngine();
+        if (modules.adbcap && typeof modules.adbcap.detectCropForSession === 'function') {
+          busy = 'saving';
+          cancelled = false;
+          stopRequested = false;
+          procLog = [];
+          procTitle = '正在保存每屏截图';
+          procPhase = '正在识别状态栏与输入框…';
+          procProgress = 0.01;
+          renderProcessing();
+          let saver = null;
+          try {
+            const crop = await modules.adbcap.detectCropForSession(sid, shots);
+            if (crop && crop.botPx - crop.topPx > 120) {
+              procPhase = '正在裁切并保存每屏截图…';
+              updateProcessing();
+              saver = new PageSaver({
+                meta: {
+                  contact: exportOpts.contact || '',
+                  method: '手机截图（每屏截图）',
+                  range: '从最新消息到更早记录',
+                  folderName: buildFolderName(),
+                  stats: { shots: shots.length, cropTop: crop.topPx, cropBottom: crop.botPx },
+                },
+                zip: Boolean(exportOpts.zip),
+                noOpen: E2E_MODE,
+              });
+              activeSaver = saver;
+              await saver.begin();
+              const oldestFirst = shots.slice().reverse();
+              for (let i = 0; i < oldestFirst.length; i += 1) {
+                if (cancelled) throw new Error('已取消保存');
+                const shot = oldestFirst[i];
+                const img = await loadImage(shotUrl(sid, shot.id));
+                try {
+                  const w = img.naturalWidth || img.width;
+                  const h = img.naturalHeight || img.height;
+                  const top = Math.max(0, Math.min(Math.round(crop.topPx), Math.max(0, h - 2)));
+                  const bot = Math.max(top + 1, Math.min(Math.round(crop.botPx), h));
+                  const canvas = document.createElement('canvas');
+                  canvas.width = w;
+                  canvas.height = bot - top;
+                  canvas.getContext('2d').drawImage(img, 0, top, w, bot - top, 0, 0, w, bot - top);
+                  await saver.addPage(i, canvas);
+                  releaseCanvas(canvas);
+                } finally {
+                  if (img && typeof img.close === 'function') img.close();
+                }
+                procProgress = 0.01 + ((i + 1) / oldestFirst.length) * 0.94;
+                procPhase = `正在保存第 ${i + 1}/${oldestFirst.length} 张…`;
+                updateProcessing();
+              }
+              const finished = await saver.finish();
+              activeSaver = null;
+              saver = null;
+              saved = {
+                dir: finished.dir || '',
+                zip: finished.zip || '',
+                pageCount: finished.pageCount || oldestFirst.length,
+              };
+              appendRecord({
+                name: saved.dir ? saved.dir.split('\\').pop() : buildFolderName(),
+                contact: exportOpts.contact || '',
+                method: '手机截图',
+                pageCount: saved.pageCount,
+                dir: saved.dir,
+                zip: saved.zip,
+              });
+              result = {
+                pages: previews.slice(0, 60),
+                pageCount: saved.pageCount,
+                masterH: null,
+                overlap: capture.overlaps.length ? average(capture.overlaps) : null,
+                elapsed: capture.elapsed || Date.now() - capture.startedAt,
+                stopReason: capture.stopReason,
+                mode: 'raw',
+                cropped: true,
+                saved,
+              };
+              busy = null;
+              procTitle = '正在拼接长图';
+              ctx.clearLeaveGuard && ctx.clearLeaveGuard();
+              renderResult();
+              toast(finished.message || '已保存每屏截图（已裁掉状态栏与输入框）', 'success');
+              return;
+            }
+            if (cancelled) {
+              busy = null;
+              procTitle = '正在拼接长图';
+              render();
+              return;
+            }
+          } catch (error) {
+            if (saver) {
+              await saver.abort(true).catch(() => {});
+              saver = null;
+            }
+            activeSaver = null;
+            if (cancelled) {
+              busy = null;
+              procTitle = '正在拼接长图';
+              render();
+              return;
+            }
+            /* 裁剪失败不阻断保存：回退为后端直接复制完整截图 */
+            procPhase = '裁剪检测失败，改为保存完整截图…';
+            updateProcessing();
+          } finally {
+            if (saver) {
+              await saver.abort(true).catch(() => {});
+            }
+            activeSaver = null;
+            busy = null;
+            procTitle = '正在拼接长图';
+          }
+          render();
+        }
+      }
+
       let response;
       if (useE2E) {
         /* e2e 旁路：截图只存在于页面内（没有后端会话），直接走一次性保存接口。 */
@@ -1723,14 +1864,22 @@ export function mount(root, ctx) {
       h('div', { class: 'result-text' },
         h('h2', { class: 'result-title' }, isRaw ? '截图已保存' : '导出完成'),
         h('p', { class: 'result-sub' }, (isRaw
-          ? `共 ${result.pageCount} 张截图，未裁剪、未拼接（相邻约 20%～30% 重叠）`
+          ? (result.cropped
+            ? `共 ${result.pageCount} 张截图，已裁掉状态栏与输入框、未拼接（相邻约 20%～30% 重叠）`
+            : `共 ${result.pageCount} 张截图，未裁剪、未拼接（相邻约 20%～30% 重叠）`)
           : `共生成 ${result.pageCount} 页截图`)
           + (exportOpts.contact ? `，导出对象：${exportOpts.contact}` : '')
           + (saved && saved.dir ? '，已自动保存到电脑。' : ''))));
 
     const metaRows = result.stopReason
       ? banner({ kind: 'info', title: '提前结束', message: result.stopReason })
-      : (isRaw ? banner({ kind: 'warn', title: '当前是每屏截图', message: '保存的是每一屏未经裁剪、未拼接的截图（相邻保留约 20%～30% 重叠）；可在导出选项里取消勾选「只保存每屏截图（不拼接）」后重新导出长图。' }) : null);
+      : (isRaw ? banner({
+        kind: 'warn',
+        title: '当前是每屏截图',
+        message: result.cropped
+          ? '保存的是每一屏截图（已裁掉顶部状态栏/标题栏与底部输入框，相邻保留约 20%～30% 重叠）；这是默认模式，也可以在导出选项里打开「自动拼接成长图」重新导出长图。'
+          : '保存的是每一屏未经裁剪、未拼接的截图（相邻保留约 20%～30% 重叠）；这是默认模式，也可以在导出选项里打开「自动拼接成长图」重新导出长图。',
+      }) : null);
 
     const savedRow = saved && saved.dir
       ? h('div', { class: 'result-saved' },
@@ -1745,7 +1894,9 @@ export function mount(root, ctx) {
       savedRow,
       h('div', { class: 'result-actions' }, ...actionButtons),
       h('p', { class: 'result-hint' }, isRaw
-        ? '每屏截图已按聊天时间从旧到新编号保存在电脑上，可随时再导入其他工具处理。'
+        ? (result.cropped
+          ? '每屏截图已裁掉状态栏与输入框，按聊天时间从旧到新编号保存在电脑上。'
+          : '每屏截图已按聊天时间从旧到新编号保存在电脑上，可随时再导入其他工具处理。')
         : '截图在生成时已自动保存到电脑，按聊天时间从旧到新编号。'));
 
     const thumbsCard = sectionCard({
