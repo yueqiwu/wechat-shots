@@ -46,6 +46,45 @@ TEMPLATE_KINDS = {
     DIR_EXPENSE: "支出明细模板.docx",
 }
 
+PLATFORM_KINDS = {PLATFORM_WECHAT: "wechat", PLATFORM_ALIPAY: "alipay"}
+KIND_PLATFORMS = {"wechat": PLATFORM_WECHAT, "alipay": PLATFORM_ALIPAY}
+TEMPLATE_PLATFORM_LABELS = {"wechat": "微信支付", "alipay": "支付宝"}
+TEMPLATE_DIRECTIONS = (DIR_EXPENSE, DIR_INCOME)
+TEMPLATE_FILES = {
+    ("wechat", DIR_EXPENSE): "微信支付_支出明细模板.docx",
+    ("wechat", DIR_INCOME): "微信支付_收入明细模板.docx",
+    ("alipay", DIR_EXPENSE): "支付宝_支出明细模板.docx",
+    ("alipay", DIR_INCOME): "支付宝_收入明细模板.docx",
+}
+DEFAULT_PLATFORM_TEXTS = {
+    ("wechat", DIR_EXPENSE): [
+        "我微信一共转账{{笔数}}笔，共计{{总金额}}元；",
+        "{{序号}}、{{时间}}，我通过微信向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}。",
+    ],
+    ("alipay", DIR_EXPENSE): [
+        "我支付宝一共转账{{笔数}}笔，共计{{总金额}}元；",
+        "{{序号}}、{{时间}}，我通过支付宝向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}，商品说明：{{商品说明}}。",
+    ],
+    ("wechat", DIR_INCOME): [
+        "我微信一共收到{{笔数}}笔，共计{{总金额}}元；",
+        "{{序号}}、{{时间}}，对方向我微信转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}。",
+    ],
+    ("alipay", DIR_INCOME): [
+        "我支付宝一共收到{{笔数}}笔，共计{{总金额}}元；",
+        "{{序号}}、{{时间}}，对方向我支付宝转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}，商品说明：{{商品说明}}。",
+    ],
+}
+
+
+def _check_platform_direction(platform, direction):
+    platform = (platform or "").strip().lower()
+    if platform not in TEMPLATE_PLATFORM_LABELS:
+        raise BillError("未知的模板平台，请选择微信或支付宝。")
+    if direction not in TEMPLATE_DIRECTIONS:
+        raise BillError("未知的模板类型，请选择收入或支出。")
+    return platform, direction
+
+
 DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 TIME_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2})$")
 FOOTER_RE = re.compile(r"^第\s*\d+\s*页\s*/\s*共\s*\d+\s*页$")
@@ -636,19 +675,28 @@ def _custom_template_dir():
 
 
 def ensure_templates():
-    """确保随附的默认模板存在；旧版（没有商品说明）的内置模板自动升级。"""
+    """确保微信/支付宝各自的默认模板存在（旧版按方向合一的模板会被新模板取代）。"""
     target = _assets_template_dir()
     os.makedirs(target, exist_ok=True)
-    for kind, filename in TEMPLATE_KINDS.items():
+    for key, filename in TEMPLATE_FILES.items():
         path = os.path.join(target, filename)
-        outdated = False
+        outdated = True
         if os.path.isfile(path):
             try:
-                outdated = "{{商品说明}}" not in "\n".join(read_template_text(path))
+                texts = read_template_text(path)
+                first = (texts[0] if texts else "")
+                outdated = "一共" not in first
             except Exception:  # noqa: BLE001 - 模板损坏时直接重建
                 outdated = True
-        if outdated or not os.path.isfile(path):
-            _write_default_template(kind, path)
+        if outdated:
+            write_text_template(path, list(DEFAULT_PLATFORM_TEXTS[key]))
+    for legacy in TEMPLATE_KINDS.values():
+        legacy_path = os.path.join(target, legacy)
+        if os.path.isfile(legacy_path):
+            try:
+                os.remove(legacy_path)
+            except OSError:
+                pass
     return target
 
 
@@ -674,48 +722,67 @@ def _validate_template(path):
 def template_state():
     ensure_templates()
     out = {}
-    for kind, filename in TEMPLATE_KINDS.items():
-        builtin_path = os.path.join(_assets_template_dir(), filename)
-        custom_path = os.path.join(_custom_template_dir(), filename)
-        custom = os.path.isfile(custom_path)
-        out[kind] = {
-            "builtin": os.path.isfile(builtin_path),
-            "custom": custom,
-            "path": custom_path if custom else builtin_path,
-            "updatedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(custom_path))) if custom else "",
-        }
+    for platform in TEMPLATE_PLATFORM_LABELS:
+        out[platform] = {}
+        for direction in TEMPLATE_DIRECTIONS:
+            filename = TEMPLATE_FILES[(platform, direction)]
+            builtin_path = os.path.join(_assets_template_dir(), filename)
+            custom_path = os.path.join(_custom_template_dir(), filename)
+            legacy_custom = os.path.join(_custom_template_dir(), TEMPLATE_KINDS[direction])
+            custom = os.path.isfile(custom_path)
+            legacy = False
+            if not custom and os.path.isfile(legacy_custom):
+                custom = True
+                legacy = True
+                custom_path = legacy_custom
+            out[platform][direction] = {
+                "builtin": os.path.isfile(builtin_path),
+                "custom": custom,
+                "legacy": legacy,
+                "path": custom_path if custom else builtin_path,
+                "updatedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(custom_path))) if custom else "",
+            }
     return out
 
 
-def resolve_template(direction):
+def resolve_template(platform, direction):
+    platform, direction = _check_platform_direction(platform, direction)
     ensure_templates()
-    custom_path = os.path.join(_custom_template_dir(), TEMPLATE_KINDS[direction])
+    custom_path = os.path.join(_custom_template_dir(), TEMPLATE_FILES[(platform, direction)])
     if os.path.isfile(custom_path):
         return custom_path, True
-    return os.path.join(_assets_template_dir(), TEMPLATE_KINDS[direction]), False
+    legacy_custom = os.path.join(_custom_template_dir(), TEMPLATE_KINDS[direction])
+    if os.path.isfile(legacy_custom):
+        return legacy_custom, True
+    builtin = os.path.join(_assets_template_dir(), TEMPLATE_FILES[(platform, direction)])
+    if os.path.isfile(builtin):
+        return builtin, False
+    legacy_builtin = os.path.join(_assets_template_dir(), TEMPLATE_KINDS[direction])
+    if os.path.isfile(legacy_builtin):
+        return legacy_builtin, False
+    raise BillError("默认模板缺失，请重新安装或恢复默认模板")
 
 
-def install_custom_template(direction, src_path):
-    if direction not in TEMPLATE_KINDS:
-        raise BillError("未知的模板类型")
+def install_custom_template(platform, direction, src_path):
+    platform, direction = _check_platform_direction(platform, direction)
     if not src_path or not os.path.isfile(src_path):
         raise BillError("模板文件不存在或已被移动")
     _validate_template(src_path)
     os.makedirs(_custom_template_dir(), exist_ok=True)
-    shutil.copyfile(src_path, os.path.join(_custom_template_dir(), TEMPLATE_KINDS[direction]))
-    return template_state()[direction]
+    shutil.copyfile(src_path, os.path.join(_custom_template_dir(), TEMPLATE_FILES[(platform, direction)]))
+    return template_state()[platform][direction]
 
 
-def reset_custom_template(direction):
-    if direction not in TEMPLATE_KINDS:
-        raise BillError("未知的模板类型")
-    path = os.path.join(_custom_template_dir(), TEMPLATE_KINDS[direction])
-    if os.path.isfile(path):
-        try:
-            os.remove(path)
-        except OSError as exc:
-            raise BillError("恢复默认模板失败：%s" % exc)
-    return template_state()[direction]
+def reset_custom_template(platform, direction):
+    platform, direction = _check_platform_direction(platform, direction)
+    for filename in (TEMPLATE_FILES[(platform, direction)], TEMPLATE_KINDS[direction]):
+        path = os.path.join(_custom_template_dir(), filename)
+        if os.path.isfile(path):
+            try:
+                os.remove(path)
+            except OSError as exc:
+                raise BillError("恢复默认模板失败：%s" % exc)
+    return template_state()[platform][direction]
 
 
 def custom_template_dir():
@@ -723,25 +790,27 @@ def custom_template_dir():
     return _custom_template_dir()
 
 
-def copy_builtin_template(direction, target_dir):
-    if direction not in TEMPLATE_KINDS:
-        raise BillError("未知的模板类型")
+def copy_builtin_template(platform, direction, target_dir):
+    platform, direction = _check_platform_direction(platform, direction)
     ensure_templates()
     os.makedirs(target_dir, exist_ok=True)
-    src = os.path.join(_assets_template_dir(), TEMPLATE_KINDS[direction])
-    dst = os.path.join(target_dir, TEMPLATE_KINDS[direction])
+    filename = TEMPLATE_FILES[(platform, direction)]
+    src = os.path.join(_assets_template_dir(), filename)
+    if not os.path.isfile(src):
+        raise BillError("默认模板缺失，请重新安装或恢复默认模板")
+    dst = os.path.join(target_dir, filename)
     shutil.copyfile(src, dst)
     return dst
 
 
-def template_text_payload(direction):
-    if direction not in TEMPLATE_KINDS:
-        raise BillError("未知的模板类型")
-    path, is_custom = resolve_template(direction)
+def template_text_payload(platform, direction):
+    platform, direction = _check_platform_direction(platform, direction)
+    path, is_custom = resolve_template(platform, direction)
     texts = read_template_text(path)
-    info = template_state()[direction]
+    info = template_state()[platform][direction]
     return {
         "ok": True,
+        "platform": platform,
         "direction": direction,
         "custom": bool(is_custom),
         "texts": texts,
@@ -755,10 +824,9 @@ def template_text_payload(direction):
 _ALLOWED_PLACEHOLDER_RE = re.compile(r"\{\{[^{}]{1,24}\}\}")
 
 
-def save_template_text_payload(direction, text):
+def save_template_text_payload(platform, direction, text):
     """把页面上直接编辑的模板文本保存为自定义模板（DOCX 默认排版）。"""
-    if direction not in TEMPLATE_KINDS:
-        raise BillError("未知的模板类型")
+    platform, direction = _check_platform_direction(platform, direction)
     raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     lines = [line.strip() for line in raw.split("\n")]
     lines = [line for line in lines if line]
@@ -770,15 +838,16 @@ def save_template_text_payload(direction, text):
     found = set(_ALLOWED_PLACEHOLDER_RE.findall("\n".join(lines)))
     unknown = sorted(found - allowed)
     if unknown:
-        raise BillError("模板里有不认识的占位符：%s。可用占位符：%s"
-                        % ("、".join(unknown), "、".join(sorted(allowed))))
+        raise BillError("模板里有不认识的占位符：%s（可用占位符见页面提示）" % "、".join(unknown))
+    ensure_templates()
     os.makedirs(_custom_template_dir(), exist_ok=True)
-    target = os.path.join(_custom_template_dir(), TEMPLATE_KINDS[direction])
-    write_text_template(target, lines)
+    path = os.path.join(_custom_template_dir(), TEMPLATE_FILES[(platform, direction)])
+    write_text_template(path, lines)
     return {
         "ok": True,
+        "platform": platform,
         "direction": direction,
-        "template": template_state()[direction],
+        "template": template_state()[platform][direction],
         "state": state(),
         "message": "模板已保存",
     }
@@ -845,6 +914,9 @@ def state():
         "summary": SESSION.summary(),
         "rows": rows,
         "templates": template_state(),
+        "templatePlatforms": [
+            {"key": key, "label": TEMPLATE_PLATFORM_LABELS[key]} for key in ("wechat", "alipay")
+        ],
         "outputDir": _output_dir({}),
         "placeholders": [
             "{{笔数}}", "{{总金额}}", "{{开始日期}}", "{{结束日期}}", "{{序号}}", "{{平台}}", "{{平台简称}}",
@@ -853,8 +925,94 @@ def state():
         ],
         "platforms": _platform_summary(),
         "exportTip": "分开导出：微信、支付宝各自一个文档；合并导出：同一方向合成一个文档，文档内按支付宝、微信分段。",
-        "templateTip": "模板里包含 {{序号}} 的段落会按每条明细重复；可以放两行明细行：含 {{商品说明}} 的那行用于支付宝（会带上商品说明），不含的那行用于微信。",
+        "templateTip": "微信、支付宝模板分开设置，各有「收入」「支出」两份；含 {{序号}} 的段落会按每条明细重复。微信模板不用写 {{商品说明}}，支付宝模板可包含它。",
     }
+
+
+def _section_paragraphs(template_path, rows, want_product):
+    """按模板生成一个平台段的段落 XML（表头 + 每条明细 + 结尾）。"""
+    _root, _body, paragraphs, _sect = _load_template(template_path)
+    header_paras, item_templates, footer_paras = _split_template(paragraphs)
+    header_values = _header_values(rows)
+    out = []
+    for p in header_paras:
+        clone = copy.deepcopy(p)
+        text = _read_paragraph_text(p)
+        rendered = _render_text(text, header_values)
+        if rendered != text:
+            _set_paragraph_text(clone, rendered)
+        out.append(clone)
+    for idx, row in enumerate(rows, start=1):
+        item = _pick_item_template(item_templates, want_product)
+        clone = copy.deepcopy(item["p"])
+        _set_paragraph_text(clone, _render_text(item["text"], _item_values(row, idx)))
+        out.append(clone)
+    for p in footer_paras:
+        clone = copy.deepcopy(p)
+        text = _read_paragraph_text(p)
+        rendered = _render_text(text, header_values)
+        if rendered != text:
+            _set_paragraph_text(clone, rendered)
+        out.append(clone)
+    return out
+
+
+def _docx_bytes_multi(specs):
+    """specs=[{template, rows, want_product}]；按顺序拼接成同一个 DOCX。"""
+    base_root = base_body = sect_pr = None
+    paras = []
+    for index, spec in enumerate(specs):
+        root, body, _paragraphs, sect = _load_template(spec["template"])
+        if base_root is None:
+            base_root, base_body, sect_pr = root, body, sect
+        if index:
+            paras.append(etree.Element(W + "p"))
+        paras.extend(_section_paragraphs(spec["template"], spec["rows"], spec.get("want_product", False)))
+    new_body = etree.Element(W + "body")
+    for p in paras:
+        new_body.append(p)
+    if sect_pr is not None:
+        new_body.append(copy.deepcopy(sect_pr))
+    base_root.replace(base_body, new_body)
+    new_doc = etree.tostring(base_root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
+        with zipfile.ZipFile(specs[0]["template"]) as src_zip:
+            for info in src_zip.infolist():
+                data = src_zip.read(info.filename)
+                if info.filename == "word/document.xml":
+                    data = new_doc
+                out.writestr(info, data)
+    return buffer.getvalue()
+
+
+def build_docx_multi(specs, out_path):
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "wb") as fh:
+        fh.write(_docx_bytes_multi(specs))
+    return out_path
+
+
+def build_txt_multi(specs, out_path):
+    blocks = []
+    for spec in specs:
+        _root, _body, paragraphs, _sect = _load_template(spec["template"])
+        header_paras, item_templates, footer_paras = _split_template(paragraphs)
+        header_values = _header_values(spec["rows"])
+        lines = []
+        for p in header_paras:
+            lines.append(_render_text(_read_paragraph_text(p), header_values))
+        for idx, row in enumerate(spec["rows"], start=1):
+            item = _pick_item_template(item_templates, spec.get("want_product", False))
+            lines.append(_render_text(item["text"], _item_values(row, idx)))
+        for p in footer_paras:
+            lines.append(_render_text(_read_paragraph_text(p), header_values))
+        blocks.append("\r\n".join(line.rstrip() for line in lines))
+    text = "\r\n\r\n".join(blocks) + "\r\n"
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write(text)
+    return out_path
 
 
 def export(payload):
@@ -890,10 +1048,29 @@ def export(payload):
             target = os.path.join(out_dir, "%s_%d%s" % (base_name, index, base_ext))
         return target, os.path.basename(target)
 
-    def write_sections(sections, target):
+    def build_specs(platform_rows, direction):
+        nonlocal custom_used
+        specs = []
+        for kind in ("alipay", "wechat"):
+            platform = KIND_PLATFORMS[kind]
+            subset_rows = [row for row in platform_rows if row["platform"] == platform]
+            if not subset_rows:
+                continue
+            template_path, is_custom = resolve_template(kind, direction)
+            custom_used = custom_used or is_custom
+            specs.append({
+                "template": template_path,
+                "rows": subset_rows,
+                "want_product": kind == "alipay",
+                "platform": platform,
+                "kind": kind,
+            })
+        return specs
+
+    def write_specs(specs, target):
         if fmt == "txt":
-            return build_txt_sections(template_path, sections, target)
-        return build_docx_sections(template_path, sections, target)
+            return build_txt_multi(specs, target)
+        return build_docx_multi(specs, target)
 
     for direction in directions:
         if direction not in (DIR_INCOME, DIR_EXPENSE):
@@ -906,19 +1083,13 @@ def export(payload):
                 "path": "", "name": "", "skipped": True, "mode": mode, "format": fmt,
             })
             continue
-        template_path, is_custom = resolve_template(direction)
-        custom_used = custom_used or is_custom
+        specs = build_specs(subset, direction)
+        if not specs:
+            continue
         if mode == "merge":
-            sections = []
-            for platform in (PLATFORM_ALIPAY, PLATFORM_WECHAT):
-                platform_rows = [row for row in subset if row["platform"] == platform]
-                if platform_rows:
-                    sections.append({"rows": platform_rows})
-            if not sections:
-                continue
             name = "微信支付宝合并_%s明细_%s.%s" % (label, stamp, ext)
             target, name = unique_target(name)
-            write_sections(sections, target)
+            write_specs(specs, target)
             files.append({
                 "direction": direction,
                 "label": label,
@@ -931,27 +1102,26 @@ def export(payload):
                 "platform": "merged",
                 "platformLabel": "微信+支付宝",
             })
-        else:
-            for platform in (PLATFORM_WECHAT, PLATFORM_ALIPAY):
-                platform_rows = [row for row in subset if row["platform"] == platform]
-                if not platform_rows:
-                    continue
-                platform_label = PLATFORM_FILE_LABEL[platform]
-                name = "%s_%s明细_%s.%s" % (platform_label, label, stamp, ext)
-                target, name = unique_target(name)
-                write_sections([{"rows": platform_rows}], target)
-                files.append({
-                    "direction": direction,
-                    "label": label,
-                    "count": len(platform_rows),
-                    "amount": format_amount(sum((row["amount"] for row in platform_rows), Decimal("0"))),
-                    "path": target,
-                    "name": name,
-                    "skipped": False,
-                    "mode": mode, "format": fmt,
-                    "platform": platform,
-                    "platformLabel": platform_label,
-                })
+            continue
+        for spec in specs:
+            platform = spec["platform"]
+            platform_rows = spec["rows"]
+            platform_label = PLATFORM_FILE_LABEL[platform]
+            name = "%s_%s明细_%s.%s" % (platform_label, label, stamp, ext)
+            target, name = unique_target(name)
+            write_specs([spec], target)
+            files.append({
+                "direction": direction,
+                "label": label,
+                "count": len(platform_rows),
+                "amount": format_amount(sum((row["amount"] for row in platform_rows), Decimal("0"))),
+                "path": target,
+                "name": name,
+                "skipped": False,
+                "mode": mode, "format": fmt,
+                "platform": platform,
+                "platformLabel": platform_label,
+            })
     if not files:
         raise BillError("没有可导出的明细。")
     opened = False

@@ -332,7 +332,7 @@ def main() -> int:
         if wechat_doc.get("path") and os.path.isfile(wechat_doc["path"]):
             wechat_text = docx_text(wechat_doc["path"])
             check("微信文档不含商品说明", "商品说明" not in wechat_text)
-            check("微信支出文档包含「我一共转账」", "我一共转账" in wechat_text)
+            check("微信支出文档包含「我微信一共转账」", "我微信一共转账" in wechat_text)
             check("微信支出 docx 大于 10KB", os.path.getsize(wechat_doc["path"]) > 10 * 1024)
         if alipay_doc.get("path") and os.path.isfile(alipay_doc["path"]):
             alipay_text = docx_text(alipay_doc["path"])
@@ -366,7 +366,7 @@ def main() -> int:
         check("合并支出条数 428", merged.get("count") == 428, str(merged.get("count")))
         if merged.get("path") and os.path.isfile(merged["path"]):
             merged_text = docx_text(merged["path"])
-            check("合并文档含两个说明段", merged_text.count("我一共转账") == 2, str(merged_text.count("我一共转账")))
+            check("合并文档含两个说明段", merged_text.count("一共转账") == 2 and "我支付宝一共转账" in merged_text and "我微信一共转账" in merged_text, str(merged_text.count("一共转账")))
             check("合并文档含商品说明（支付宝段）", "商品说明：" in merged_text)
             check("合并文档含微信段", "我通过微信向对方转账" in merged_text)
         cdp.shot("13b-bill-export-merge.png")
@@ -402,7 +402,7 @@ def main() -> int:
         alipay_txt = next((f for f in files_txt if f.get("name", "").startswith("支付宝_")), None)
         if wechat_txt and os.path.isfile(wechat_txt.get("path") or ""):
             wtext = txt_text(wechat_txt["path"])
-            check("微信 TXT 含说明段且无商品说明", "我一共转账" in wtext and "商品说明" not in wtext)
+            check("微信 TXT 含说明段且无商品说明", "我微信一共转账" in wtext and "商品说明" not in wtext)
         if alipay_txt and os.path.isfile(alipay_txt.get("path") or ""):
             atext = txt_text(alipay_txt["path"])
             check("支付宝 TXT 含商品说明", "商品说明：" in atext, atext[:120])
@@ -433,7 +433,8 @@ def main() -> int:
         for f in files2:
             if f.get("path") and os.path.isfile(f["path"]):
                 text2 = docx_text(f["path"])
-                check(f"收入文档 {f.get('platformLabel')} 含「我一共收到」", "我一共收到" in text2)
+                expect2 = "我微信一共收到" if f.get('platformLabel') == "微信支付" else "我支付宝一共收到"
+                check(f"收入文档 {f.get('platformLabel')} 含「{expect2}」", expect2 in text2)
                 if f.get("platformLabel") == "微信支付":
                     check("微信收入文档不含商品说明", "商品说明" not in text2)
         cdp.shot("14-bill-export-income.png")
@@ -442,19 +443,29 @@ def main() -> int:
         cdp.js("(() => { const el=document.querySelector('.bill-row'); if(el) el.scrollIntoView({block:'center'}); return true; })()")
         time.sleep(0.3)
         coords = cdp.js(
-            "(() => { const rows=[...document.querySelectorAll('.bill-row:not(.bill-row-other)')].slice(0,5);"
-            " return rows.map(el=>{const r=el.getBoundingClientRect(); return {x:r.left+30, y:r.top+r.height/2};}); })()"
+            "(() => { const list=document.querySelector('[data-testid=\"bill-rows\"]'); if(!list) return null;"
+            " const lr=list.getBoundingClientRect(); const blankX=Math.max(4, lr.left-40);"
+            " const rows=[...document.querySelectorAll('.bill-row:not(.bill-row-other)')].slice(0,5);"
+            " return {blankX, rows: rows.map(el=>{const r=el.getBoundingClientRect(); return {x:r.left+30, y:r.top+r.height/2};})}; })()"
         )
-        check("可定位 5 行明细用于拖动", isinstance(coords, list) and len(coords) >= 3, str(len(coords) if coords else 0))
-        if isinstance(coords, list) and len(coords) >= 3:
-            first_row, third_row = coords[0], coords[2]
+        check("可定位 5 行明细用于拖动", isinstance(coords, dict) and len(coords.get("rows") or []) >= 3,
+              str(len(coords.get("rows") or []) if coords else 0))
+        if isinstance(coords, dict) and len(coords.get("rows") or []) >= 3:
+            first_row, third_row = coords["rows"][0], coords["rows"][2]
+            press_x = coords["blankX"]
+            blank_hit = cdp.js(
+                "(() => { const list=document.querySelector('[data-testid=\"bill-rows\"]'); if(!list) return false;"
+                " const lr=list.getBoundingClientRect(); const el=document.elementFromPoint(Math.max(4, lr.left-40), %d);"
+                " return !!(el && !el.closest('.bill-row')); })()" % int(first_row["y"])
+            )
+            check("拖动起点位于列表左侧空白", bool(blank_hit))
             before_sel = cdp.js("window.__RT_E2E_BILL.state().selected")
-            cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": first_row["x"], "y": first_row["y"], "button": "left", "buttons": 1, "clickCount": 1})
-            for i in range(1, 7):
-                t = i / 6.0
+            cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": press_x, "y": first_row["y"], "button": "left", "buttons": 1, "clickCount": 1})
+            for i in range(1, 9):
+                t = i / 8.0
                 cdp.send("Input.dispatchMouseEvent", {
                     "type": "mouseMoved",
-                    "x": first_row["x"] + (third_row["x"] - first_row["x"]) * t,
+                    "x": press_x + (third_row["x"] - press_x) * t,
                     "y": first_row["y"] + (third_row["y"] - first_row["y"]) * t,
                     "button": "left",
                     "buttons": 1,
@@ -481,15 +492,17 @@ def main() -> int:
         check("自定义模板区在页面最上方", bool(top_ok))
         cdp.js("(() => { const b=document.querySelector('[data-testid=\"bill-template\"] .collapse-head'); if(b) b.click(); return true; })()")
         time.sleep(0.3)
-        check("支出模板有「在线编辑」按钮", bool(cdp.js("!!document.querySelector('[data-testid=\"bill-template-edit-expense\"]')")))
-        cdp.js("document.querySelector('[data-testid=\"bill-template-edit-expense\"]').click(); true")
+        check("微信/支付宝 4 份模板都有「在线编辑」按钮",
+              cdp.js("document.querySelectorAll('[data-testid^=\"bill-template-edit-\"]').length") == 4)
+        check("模板按平台分组", "微信支付" in (cdp.js("document.querySelector('[data-testid=\"bill-template\"]').innerText") or "")
+              and "支付宝" in (cdp.js("document.querySelector('[data-testid=\"bill-template\"]').innerText") or ""))
+        cdp.js("document.querySelector('[data-testid=\"bill-template-edit-alipay-expense\"]').click(); true")
         cdp.wait_js("!!document.querySelector('[data-testid=\"bill-template-editor\"]')", 20)
         prefill = cdp.js("document.querySelector('[data-testid=\"bill-template-editor\"]').value") or ""
-        check("在线编辑器预填模板文本", "{{序号}}" in prefill and "商品说明" in prefill)
+        check("支付宝支出模板预填文本", "{{序号}}" in prefill and "商品说明" in prefill and "我支付宝一共转账" in prefill)
         custom_text = (
             "测试说明：共 {{笔数}} 笔，合计 {{总金额}} 元。\n"
-            "{{序号}}、{{时间}}，我通过{{平台简称}}向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}。\n"
-            "{{序号}}、{{时间}}，我通过{{平台简称}}向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}，商品说明：{{商品说明}}。"
+            "{{序号}}、{{时间}}，我通过支付宝向对方转账{{金额}}元，交易对方：{{交易对方}}，交易单号：{{交易单号}}，商品说明：{{商品说明}}。"
         )
         cdp.js(
             "(() => { const el=document.querySelector('[data-testid=\"bill-template-editor\"]');"
@@ -516,12 +529,18 @@ def main() -> int:
         res_tpl = cdp.js("window.__RT_E2E_BILL.state().result") or {}
         files_tpl = [f for f in (res_tpl.get("files") or []) if not f.get("skipped")]
         check("自定义模板可正常导出", len(files_tpl) >= 1, str(len(files_tpl)))
-        if files_tpl and files_tpl[0].get("path") and os.path.isfile(files_tpl[0]["path"]):
-            custom_doc = docx_text(files_tpl[0]["path"])
-            check("自定义模板文案生效", "测试说明：共" in custom_doc)
+        alipay_file = [f for f in files_tpl if f.get("platformLabel") == "支付宝"]
+        if alipay_file and alipay_file[0].get("path") and os.path.isfile(alipay_file[0]["path"]):
+            custom_doc = docx_text(alipay_file[0]["path"])
+            check("自定义模板文案生效（仅支付宝）", "测试说明：共" in custom_doc)
+            wechat_file = [f for f in files_tpl if f.get("platformLabel") == "微信支付"]
+            if wechat_file and wechat_file[0].get("path") and os.path.isfile(wechat_file[0]["path"]):
+                wechat_doc = docx_text(wechat_file[0]["path"])
+                check("微信模板未受影响", "测试说明" not in wechat_doc and "我微信一共转账" in wechat_doc,
+                      wechat_doc[:80])
         cdp.js(
             "fetch('/api/bill.template.reset',{method:'POST',headers:{'Content-Type':'application/json'},"
-            "body:JSON.stringify({direction:'expense'})}).then(r=>r.json()).catch(()=>{})"
+            "body:JSON.stringify({platform:'alipay',direction:'expense'})}).then(r=>r.json()).catch(()=>{})"
         )
         time.sleep(1.0)
         cdp.shot("18-bill-template-saved.png")

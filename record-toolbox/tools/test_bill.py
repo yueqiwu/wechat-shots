@@ -56,19 +56,33 @@ def test_templates():
     print("[1] 默认模板")
     folder = bill.ensure_templates()
     check("模板目录存在", os.path.isdir(folder), folder)
-    for kind, filename in bill.TEMPLATE_KINDS.items():
+    check("内置模板 4 份", len(bill.TEMPLATE_FILES) == 4)
+    expected_headers = {
+        ("wechat", "expense"): "我微信一共转账{{笔数}}笔，共计{{总金额}}元；",
+        ("wechat", "income"): "我微信一共收到{{笔数}}笔，共计{{总金额}}元；",
+        ("alipay", "expense"): "我支付宝一共转账{{笔数}}笔，共计{{总金额}}元；",
+        ("alipay", "income"): "我支付宝一共收到{{笔数}}笔，共计{{总金额}}元；",
+    }
+    for (platform, direction), filename in bill.TEMPLATE_FILES.items():
         path = os.path.join(folder, filename)
         check("默认模板 %s" % filename, os.path.isfile(path) and os.path.getsize(path) > 500,
               "%d bytes" % (os.path.getsize(path) if os.path.isfile(path) else 0))
         texts = bill.read_template_text(path)
         check("模板 %s 有说明段" % filename, len(texts) >= 2 and "{{笔数}}" in texts[0])
-        check("模板 %s 有支付宝商品说明行" % filename, any("{{商品说明}}" in t for t in texts))
-        check("模板 %s 有微信无商品说明行" % filename,
-              any("{{序号}}" in t and "{{商品说明}}" not in t for t in texts))
+        check("模板 %s 首行文案" % filename, texts[0].strip() == expected_headers[(platform, direction)], texts[0])
         check("模板 %s 有明细行" % filename, any("{{序号}}" in t for t in texts))
+        if platform == "wechat":
+            check("微信模板 %s 不含商品说明" % filename, all("{{商品说明}}" not in t for t in texts))
+        else:
+            check("支付宝模板 %s 含商品说明" % filename, any("{{商品说明}}" in t for t in texts))
+    for legacy in bill.TEMPLATE_KINDS.values():
+        check("旧模板已清理 %s" % legacy, not os.path.isfile(os.path.join(folder, legacy)))
     state = bill.template_state()
-    check("template_state 两项", set(state) == {"income", "expense"})
-    check("默认未启用自定义模板", not state["income"]["custom"] and not state["expense"]["custom"])
+    check("template_state 平台结构", set(state) == {"wechat", "alipay"}
+          and set(state["wechat"]) == {"income", "expense"}
+          and set(state["alipay"]) == {"income", "expense"})
+    check("默认未启用自定义模板",
+          not any(state[p][d]["custom"] for p in state for d in state[p]))
 
 
 def test_parse_pdfs():
@@ -131,14 +145,15 @@ def test_export():
     check("支出只含支出 1 条", expense["count"] == 1 and expense["amount"] == "8.00")
     check("不计收支未导出", all("零钱通" not in t for t in bill.read_template_text(expense["path"])))
     texts = bill.read_template_text(expense["path"])
-    check("支出说明段", "我一共转账1笔，共计8.00元。" in texts[0], texts[0])
+    check("支出说明段（微信）", "我微信一共转账1笔，共计8.00元；" in texts[0], texts[0])
     check("支出明细行含平台", "我通过微信向对方转账8.00元" in texts[1], texts[1])
     check("支出明细行含交易单号", "4200002918" in texts[1])
     check("微信文档不含商品说明", "商品说明" not in "\n".join(texts))
     alipay_texts = bill.read_template_text(alipay_expense["path"])
+    check("支付宝说明段", "我支付宝一共转账1笔，共计3.40元；" in alipay_texts[0], alipay_texts[0])
     check("支付宝文档含商品说明", "商品说明：分账-基础软件服务费。" in "\n".join(alipay_texts))
     itexts = bill.read_template_text(income["path"])
-    check("收入说明段", "我一共收到1笔，共计21.50元。" in itexts[0], itexts[0])
+    check("收入说明段（微信）", "我微信一共收到1笔，共计21.50元；" in itexts[0], itexts[0])
     check("收入明细行", "对方向我微信转账21.50元" in itexts[1], itexts[1])
     check("时间格式带补零", "2026年1月2日09时40分03秒" in texts[1], texts[1])
 
@@ -148,8 +163,9 @@ def test_export():
     check("合并导出 1 个文档", len(merged_files) == 1, str(len(merged_files)))
     check("合并文件名", merged_files[0]["name"].startswith("微信支付宝合并_支出明细_"), merged_files[0]["name"])
     mtexts = bill.read_template_text(merged_files[0]["path"])
-    check("合并文档含两个说明段", sum(1 for t in mtexts if t.startswith("我一共转账")) == 2,
-          "\n".join(t for t in mtexts if t.startswith("我一共转账")))
+    check("合并文档含两个平台说明段",
+          sum(1 for t in mtexts if t.startswith(("我微信一共转账", "我支付宝一共转账"))) == 2,
+          "\n".join(t for t in mtexts if t.startswith(("我微信一共转账", "我支付宝一共转账"))))
     check("合并文档含商品说明", "商品说明：分账-基础软件服务费。" in "\n".join(mtexts))
     check("合并文档含微信段", "我通过微信向对方转账8.00元" in "\n".join(mtexts))
 
@@ -167,7 +183,7 @@ def test_export():
         alipay_txt_text = fh.read()
     with open(wechat_txt["path"], encoding="utf-8-sig") as fh:
         wechat_txt_text = fh.read()
-    check("TXT 含说明段与明细", "我一共转账" in wechat_txt_text and "交易单号" in wechat_txt_text)
+    check("TXT 含说明段与明细", "我微信一共转账" in wechat_txt_text and "交易单号" in wechat_txt_text)
     check("支付宝 TXT 含商品说明", "商品说明：分账-基础软件服务费。" in alipay_txt_text, alipay_txt_text[:120])
     check("微信 TXT 不含商品说明", "商品说明" not in wechat_txt_text)
     merged_txt = bill.export({"directions": ["expense"], "dir": out, "noOpen": True,
@@ -178,7 +194,7 @@ def test_export():
           ", ".join(f["name"] for f in merged_txt_files))
     with open(merged_txt_files[0]["path"], encoding="utf-8-sig") as fh:
         merged_txt_text = fh.read()
-    check("TXT 合并含两个说明段", merged_txt_text.count("我一共转账") == 2, str(merged_txt_text.count("我一共转账")))
+    check("TXT 合并含两个平台说明段", merged_txt_text.count("一共转账") == 2, str(merged_txt_text.count("一共转账")))
     check("TXT 合并段间空行", "\n\n" in merged_txt_text)
 
     # excludeIds：未勾选的行不导出
@@ -190,15 +206,15 @@ def test_export():
 def test_custom_template():
     print("[4] 自定义模板")
     builtin_dir = bill.ensure_templates()
-    src = os.path.join(builtin_dir, bill.TEMPLATE_KINDS["expense"])
-    info = bill.install_custom_template("expense", src)
+    src = os.path.join(builtin_dir, bill.TEMPLATE_FILES[("wechat", "expense")])
+    info = bill.install_custom_template("wechat", "expense", src)
     check("安装自定义模板", info["custom"] is True, info.get("updatedAt", ""))
     state = bill.template_state()
-    check("template_state 反映自定义", state["expense"]["custom"] is True)
+    check("template_state 反映自定义", state["wechat"]["expense"]["custom"] is True)
 
     # 默认模板里文案改成可断言的自定义文案
     custom_dir = bill.custom_template_dir()
-    target = os.path.join(custom_dir, bill.TEMPLATE_KINDS["expense"])
+    target = os.path.join(custom_dir, bill.TEMPLATE_FILES[("wechat", "expense")])
     texts = bill.read_template_text(target)
     texts[0] = "【自定义】共{{笔数}}笔合计{{总金额}}元"
     # 直接改 XML 文字：用 bill 内部函数重建
@@ -229,14 +245,15 @@ def test_custom_template():
     result = bill.export({"directions": ["expense"], "dir": os.path.join(tempfile.gettempdir(), "rtb-bill-test"),
                           "noOpen": True})
     check("自定义模板被使用", result["template"] == "custom")
-    custom_texts = bill.read_template_text(result["files"][0]["path"])
+    custom_file = [f for f in result["files"] if f.get("platformLabel") == "微信支付"][0]
+    custom_texts = bill.read_template_text(custom_file["path"])
     check("自定义说明段生效", custom_texts[0] == "【自定义】共1笔合计8.00元", custom_texts[0])
 
-    reset = bill.reset_custom_template("expense")
+    reset = bill.reset_custom_template("wechat", "expense")
     check("恢复默认模板", reset["custom"] is False)
     if os.path.isfile(SAMPLE_TEMPLATE):
         try:
-            bill.install_custom_template("expense", SAMPLE_TEMPLATE)
+            bill.install_custom_template("wechat", "expense", SAMPLE_TEMPLATE)
             check("样例模板应被拒绝", False)
         except bill.BillError as exc:
             check("样例模板被拒绝", "{{序号}}" in str(exc), str(exc))
@@ -261,7 +278,8 @@ def test_http():
 
         state = post("bill.state", {})
         check("空状态 hasData=false", state["hasData"] is False)
-        check("空状态返回模板信息", state["templates"]["income"]["builtin"] is True)
+        check("空状态返回模板信息", state["templates"]["wechat"]["income"]["builtin"] is True
+          and state["templates"]["alipay"]["expense"]["builtin"] is True)
 
         if os.path.isfile(WECHAT_PDF) and os.path.isfile(ALIPAY_PDF):
             for kind, path in (("wechat", WECHAT_PDF), ("alipay", ALIPAY_PDF)):

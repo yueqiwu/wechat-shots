@@ -266,16 +266,39 @@ while ($true) {{
 }}
 Write-UpdateLog "old process exited, copying files"
 Start-Sleep -Milliseconds 600
-try {{
+$copied = $false
+for ($attempt = 1; $attempt -le 3; $attempt++) {{
   robocopy $src $dst /E /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null
-  if ($LASTEXITCODE -ge 8) {{ throw "robocopy exit code $LASTEXITCODE" }}
-  Write-UpdateLog "copy done, restarting exe"
-  Start-Process -FilePath $exe -WorkingDirectory $dst
-  "ok $(Get-Date -Format s)" | Out-File -FilePath $log -Encoding utf8 -Append
-}} catch {{
-  Write-UpdateLog ("update failed: " + $_)
+  if ($LASTEXITCODE -lt 8) {{ $copied = $true; break }}
+  Write-UpdateLog ("copy failed (attempt " + $attempt + ", robocopy exit " + $LASTEXITCODE + ")")
+  Start-Sleep -Seconds 2
+}}
+if (-not $copied) {{
+  Write-UpdateLog "update failed: copy failed after retries"
   exit 1
 }}
+if (-not (Test-Path -LiteralPath $exe)) {{
+  Write-UpdateLog ("update failed: launcher missing after copy: " + $exe)
+  exit 1
+}}
+Write-UpdateLog "copy done, restarting exe"
+$started = $false
+for ($attempt = 1; $attempt -le 3; $attempt++) {{
+  try {{
+    $proc = Start-Process -FilePath $exe -WorkingDirectory $dst -PassThru -ErrorAction Stop
+    Write-UpdateLog ("restarted pid=" + $proc.Id + " (attempt " + $attempt + ")")
+    $started = $true
+    break
+  }} catch {{
+    Write-UpdateLog ("restart failed (attempt " + $attempt + "): " + $_)
+    Start-Sleep -Seconds 2
+  }}
+}}
+if (-not $started) {{
+  Write-UpdateLog "update failed: restart failed after retries"
+  exit 1
+}}
+"ok $(Get-Date -Format s)" | Out-File -FilePath $log -Encoding utf8 -Append
 """
     with open(script_path, "w", encoding="utf-8-sig", newline="\r\n") as fh:
         fh.write(script)

@@ -623,18 +623,27 @@ def create_video_session(path: str, name: str, size: int | None = None) -> dict:
     }
 
 
-def upload_bill(path: str, name: str, kind: str) -> dict:
+def upload_bill(path: str, name: str, kind: str, platform: str = "", direction: str = "") -> dict:
     """上传一份交易明细 PDF 或自定义 DOCX 模板（server.py 落盘后调用这里）。"""
     if not path or not os.path.isfile(path):
         raise ValueError("上传文件不存在或已被移动")
     kind = (kind or "").strip().lower()
     if kind == "template":
-        direction = "income" if "收入" in (name or "") else "expense"
-        return {"ok": True, "kind": "template", "direction": direction,
-                "template": bill_module.install_custom_template(direction, path),
+        platform = (platform or "").strip().lower()
+        direction = (direction or "").strip().lower()
+        if not platform:
+            if "微信" in (name or ""):
+                platform = "wechat"
+            elif "支付宝" in (name or ""):
+                platform = "alipay"
+        if not direction:
+            direction = "income" if "收入" in (name or "") else "expense"
+        return {"ok": True, "kind": "template", "platform": platform, "direction": direction,
+                "template": bill_module.install_custom_template(platform, direction, path),
                 "state": bill_module.state()}
     return {"ok": True, "kind": kind, "imported": bill_module.import_pdf(path, name, kind or None),
             "state": bill_module.state()}
+
 
 
 def dispatch(action: str, payload: dict) -> dict:
@@ -703,25 +712,30 @@ def dispatch(action: str, payload: dict) -> dict:
     if action == "bill.export":
         return bill_module.export(payload)
     if action == "bill.template.reset":
+        platform = payload.get("platform") or "wechat"
         direction = payload.get("direction") or "expense"
-        return {"ok": True, "direction": direction,
-                "template": bill_module.reset_custom_template(direction),
+        return {"ok": True, "platform": platform, "direction": direction,
+                "template": bill_module.reset_custom_template(platform, direction),
                 "state": bill_module.state()}
     if action == "bill.template.open":
         folder = bill_module.custom_template_dir()
         paths.open_in_explorer(folder)
         return {"ok": True, "path": folder}
     if action == "bill.template.download":
+        platform = payload.get("platform") or "wechat"
         direction = payload.get("direction") or "expense"
         target_dir = bill_module._output_dir(payload)
-        path = bill_module.copy_builtin_template(direction, target_dir)
+        path = bill_module.copy_builtin_template(platform, direction, target_dir)
         paths.open_in_explorer(os.path.dirname(path), select=path)
         return {"ok": True, "path": path}
     if action == "bill.template.text":
-        return bill_module.template_text_payload(payload.get("direction") or "expense")
+        return bill_module.template_text_payload(
+            payload.get("platform") or "wechat", payload.get("direction") or "expense")
     if action == "bill.template.save_text":
         return bill_module.save_template_text_payload(
-            payload.get("direction") or "expense", payload.get("text") or ""
+            payload.get("platform") or "wechat",
+            payload.get("direction") or "expense",
+            payload.get("text") or "",
         )
     if action == "bill.source.remove":
         bill_module.SESSION.remove_source(payload.get("kind") or "")

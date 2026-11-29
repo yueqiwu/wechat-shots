@@ -86,30 +86,31 @@ python -m unittest discover -s tests -p "test_*.py"
 
 上传微信支付 / 支付宝「交易明细证明」PDF → 预览（可勾选删除）→ 按模板导出 DOCX；收入与支出分开，支持「分开导出」与「合并导出」两种方式。
 
-- `POST /api/upload_bill`：body 为 PDF 原始字节（**不是 JSON**），headers `X-Bill-Kind: wechat|alipay|template`、`X-File-Name: <URL 编码文件名>`；返回 `{ok,state}` 或 `{ok:false,error:"中文错误"}`。kind=template 时按文件名是否含「收入」判定收入/支出模板。
+- `POST /api/upload_bill`：body 为 PDF 原始字节（**不是 JSON**），headers `X-Bill-Kind: wechat|alipay|template`、`X-File-Name: <URL 编码文件名>`；上传模板时还会带 `X-Bill-Platform: wechat|alipay` 与 `X-Bill-Direction: expense|income`（缺省时按文件名含「微信/支付宝」「收入」推断）。返回 `{ok,state}` 或 `{ok:false,error:"中文错误"}`。
 - `bill.state`：`{ok,hasData,sources:[{kind,name,format,rows}],summary:{total,incomeCount,incomeAmount,expenseCount,expenseAmount,otherCount},platforms:[{platform,label,total,expenseCount,expenseAmount,incomeCount,incomeAmount}],rows:[...],templates:{income:{builtin,custom,customPath,updatedAt,placeholders},expense:{...}},outputDir,exportTip,templateTip}`；`rows[]` 含 `id,platform,time,direction(income|expense|other),amount,counterparty,orderId,merchantOrder,product,type,method,directionLabel`，按时间升序合并、跨平台（`id` 唯一，前端用它做勾选/删除）。
 - `bill.export`：`{directions:["expense","income"], mode:"split"|"merge"(默认 split), format:"docx"|"txt"(默认 docx), excludeIds:[id...], dir?, noOpen?}` → `{ok,dir,files:[{direction,label,count,amount,path,name,platform,platformLabel,mode,skipped}],opened,template:"custom"|"builtin",message}`；「不计收支」不进入收入/支出文档。
   - split：每个平台一个文件，文件名 `微信支付_支出明细_YYYYmmdd_HHMMSS.docx` / `支付宝_支出明细_…docx`（收入同理）；format=txt 时扩展名为 `.txt`。
   - merge：同一方向合成一个文件，文件名 `微信支付宝合并_支出明细_…docx`；文档内先支付宝段、后微信段，各自独立表头合计，段间空一行。
   - TXT（format=txt）：与 Word 使用同一套模板文案，一行一段、段间空行；文件为 UTF-8 带 BOM（Windows 记事本可直接打开），文件名扩展名 `.txt`。
 - `bill.clear` → `{ok,state}`；`bill.source.remove`：`{kind}` → `{ok,state}`。
-- `bill.template.download`：`{direction}` → `{ok,path,name}`（返回模板文件路径，前端提示位置）；`bill.template.open`：`{direction}` → `{ok,path}`；`bill.template.reset`：`{direction}` → `{ok,state}`。打开文件/文件夹统一走 `paths.open_in_explorer`（`explorer.exe /select,<文件>`），让已打开的资源管理器窗口立即刷新内容。
-- `bill.template.text`：`{direction}` → `{ok,direction,custom,texts,text,updatedAt,placeholders,templateTip}`（供页面内在线编辑）。
-- `bill.template.save_text`：`{direction,text}`（一行一段；至少 2 行且必须含 `{{序号}}`；占位符只能使用 `state().placeholders` 中的项，否则返回中文错误）→ `{ok,template,state,message:"模板已保存"}`；保存后按默认排版（宋体小四 / 1.5 倍行距 / 首行缩进）生成自定义模板 DOCX；若想保留自己 Word 里的字体排版，请下载模板改完再上传。
+- `bill.template.download`：`{platform:"wechat"|"alipay"(默认 wechat), direction:"expense"|"income"(默认 expense)}` → `{ok,path,name}`（返回模板文件路径，前端提示位置）；`bill.template.open` 同上 → `{ok,path}`；`bill.template.reset` 同上 → `{ok,state}`。打开文件/文件夹统一走 `paths.open_in_explorer`（`explorer.exe /select,<文件>`），让已打开的资源管理器窗口立即刷新内容。
+- `bill.template.text`：`{platform,direction}` → `{ok,platform,direction,custom,texts,text,updatedAt,placeholders,templateTip}`（供页面内在线编辑）。
+- `bill.template.save_text`：`{platform,direction,text}`（一行一段；至少 2 行且必须含 `{{序号}}`；占位符只能使用 `state().placeholders` 中的项，否则返回中文错误）→ `{ok,template,state,message:"模板已保存"}`；保存后按默认排版（宋体小四 / 1.5 倍行距 / 首行缩进）生成自定义模板 DOCX；若想保留自己 Word 里的字体排版，请下载模板改完再上传。
 
-模板 DOCX（收入/支出各一套，共 3 段）：
+模板 DOCX（**微信支付、支付宝分开，各含收入/支出，共 4 份**，每份 3 段）；`bill.state.templates` 结构为 `{wechat:{income,expense}, alipay:{income,expense}}`（每项含 builtin/custom/legacy/path/updatedAt），`templatePlatforms` 提供平台列表；旧版按方向的模板会作为 legacy 兼容读取，但不再生成：
 
-- 第 1 段汇总：`{{笔数}}`、`{{总金额}}`、`{{开始日期}}`、`{{结束日期}}`、`{{平台简称}}`；
-- 后两段为「两行明细」：**含 `{{商品说明}}` 的那行用于支付宝**，不含的那行用于微信（支付宝 PDF 有「商品说明」列，微信没有）；兼容只写一行明细的旧模板（两个平台共用该行）。
+- 第 1 段汇总（默认文案已按平台写成「我微信/支付宝一共转账（收到）{{笔数}}笔，共计{{总金额}}元；」，也可自行改用占位符）：`{{笔数}}`、`{{总金额}}`、`{{开始日期}}`、`{{结束日期}}`、`{{平台简称}}`；
+- 第 2 段为明细行：模板里可只保留一行明细；系统按行内是否含 `{{商品说明}}` 决定用于哪个平台（含则用于支付宝，不含则微信），一份平台模板也可同时写两行；
+- 旧版「按方向」的模板仍可用作 fallback，但不会出现在新模板列表里。
 - 明细行可用占位符：`{{序号}}`、`{{时间}}`（形如 `2026年1月2日09时40分03秒`）、`{{时间日期}}`、`{{平台}}`、`{{平台简称}}`、`{{金额}}`、`{{交易对方}}`、`{{交易单号}}`、`{{商品说明}}`、`{{交易方式}}`、`{{交易类型}}`。
-- 内置模板在 `assets/bill-templates/`，用户自定义模板存 `%LOCALAPPDATA%\RecordToolbox\bill-templates\`（优先于内置，可「恢复默认」）。
-- 前端交互：预览列表支持「按住鼠标左键上下拖动」批量勾选/取消勾选（纯前端交互，无对应接口）。
+- 内置模板在 `assets/bill-templates/`（`微信支付_支出明细模板.docx`、`微信支付_收入明细模板.docx`、`支付宝_支出明细模板.docx`、`支付宝_收入明细模板.docx`），用户自定义模板存数据目录下的 `bill-templates/`（默认 `安装文件夹\数据\bill-templates`，优先于内置，可「恢复默认」）。
+- 前端交互：在预览列表或它**左右两侧的空白处**按住鼠标左键上下拖动，即可按区间批量勾选/取消勾选（纯前端交互，无对应接口）。
 
 ### 自动更新（update）
 
 - `update.check`：入参 `{manifestUrl?}` → `{ok,currentVersion,hasUpdate,latest:{version,notes:[string],size,sha256,zip,publishedAt}}`；网络失败返回 `{ok:false,error:"中文错误"}`。
 - `update.apply`：入参 `{manifestUrl?}`，**立即返回**（下载/安装全在后台线程，不阻塞 HTTP）：`{ok:true,phase:"downloading",version,total}`；源码运行返回 `{ok:false,error:"开发模式（源码运行）不支持自动更新，请使用打包后的版本"}`；已有更新任务在跑返回 `{ok:false,error:"正在更新中，请稍候"}`。
-- `update.state`：`{ok,state:{phase,percent,downloaded,total,version,message,error}}`；后台线程依次执行「下载 → 校验 sha256 → 解压 staging → 生成并启动更新脚本 → 重启」，前端每 500ms 轮询该接口展示进度。
+- `update.state`：`{ok,state:{phase,percent,downloaded,total,version,message,error}}`；更新脚本在替换文件后会校验启动器存在，并用最多 3 次重试重启新版本，成功日志记录 `restarted pid=<pid>`；仍失败记 `update failed: restart failed after retries`，可在数据目录 `update\update.log` 查看；后台线程依次执行「下载 → 校验 sha256 → 解压 staging → 生成并启动更新脚本 → 重启」，前端每 500ms 轮询该接口展示进度。
 
 `state` 字段：
 

@@ -240,9 +240,11 @@ export async function mount(wrapper, ctx) {
     render();
   }
 
-  /* 按住鼠标左键上下拖动，批量勾选 / 取消勾选 */
+  /* 按住鼠标左键上下拖动，批量勾选 / 取消勾选（左右空白区域也可开始拖动） */
   let dragState = null;
   let dragList = null;
+  let dragSurface = null;
+  let dragMouseDownHandler = null;
   let suppressClickUntil = 0;
 
   function rowFromPoint(x, y) {
@@ -268,17 +270,82 @@ export async function mount(wrapper, ctx) {
     return true;
   }
 
+  function captureDragRows(listEl) {
+    const els = Array.from(listEl.querySelectorAll('.bill-row'));
+    return els
+      .map((el) => ({ el, row: rowFromRowEl(el), rect: el.getBoundingClientRect() }))
+      .filter((item) => item.row);
+  }
+
+  function rowIndexAtY(rowsInfo, y) {
+    if (!rowsInfo.length) return -1;
+    if (y < rowsInfo[0].rect.top) return 0;
+    for (let i = 0; i < rowsInfo.length; i += 1) {
+      if (y <= rowsInfo[i].rect.bottom) return i;
+    }
+    return rowsInfo.length - 1;
+  }
+
+  function paintDragRange(rowsInfo, anchorIndex, currentIndex) {
+    if (!dragState) return;
+    const from = Math.min(anchorIndex, currentIndex);
+    const to = Math.max(anchorIndex, currentIndex);
+    let changed = false;
+    for (let i = from; i <= to; i += 1) {
+      const item = rowsInfo[i];
+      if (!item) continue;
+      if (paintRow(item.el, item.row, dragState.want)) changed = true;
+    }
+    if (changed) {
+      updateCounterBar();
+      updateExportButtons();
+    }
+  }
+
   function attachDragSelect(listEl) {
-    listEl.addEventListener('mousedown', (event) => {
-      if (event.button !== 0) return;
-      const rowEl = event.target && event.target.closest ? event.target.closest('.bill-row') : null;
-      if (!rowEl || rowEl.classList.contains('bill-row-other')) return;
-      const row = rowFromRowEl(rowEl);
-      if (!row) return;
+    /* 文档级监听：列表左右两侧的空白区域也可以按下拖动。 */
+    const surface = listEl.closest('.card') || listEl.parentElement || listEl;
+    surface.classList.add('bill-drag-surface');
+    dragSurface = surface;
+
+    const onMouseDown = (event) => {
+      if (event.button !== 0 || dragState) return;
+      if (!listEl.isConnected || !document.body.contains(listEl)) return;
+      const blocked = event.target.closest('button, a, input, textarea, select, .bill-toolbar, .bill-more, .segmented');
+      if (blocked) return;
+      const rowsInfo = captureDragRows(listEl);
+      if (!rowsInfo.length) return;
+      const first = rowsInfo[0].rect;
+      const last = rowsInfo[rowsInfo.length - 1].rect;
+      /* 只在「列表行所在的纵向区间」内触发（左右空白不限横向），避免误伤其它卡片。 */
+      if (event.clientY < first.top - 16 || event.clientY > last.bottom + 16) return;
+      let index = rowIndexAtY(rowsInfo, event.clientY);
+      if (index < 0) return;
+      if (rowsInfo[index].row.direction === 'other') {
+        /* 起点落在不计收支行时，就近找一条可勾选的行 */
+        const nextIndex = rowsInfo.findIndex((item, i) => i > index && item.row.direction !== 'other');
+        let prevIndex = -1;
+        for (let i = index - 1; i >= 0; i -= 1) {
+          if (rowsInfo[i].row.direction !== 'other') { prevIndex = i; break; }
+        }
+        if (nextIndex >= 0) index = nextIndex;
+        else if (prevIndex >= 0) index = prevIndex;
+        else return;
+      }
+      const startRow = rowsInfo[index].row;
+      if (!startRow || startRow.direction === 'other') return;
       event.preventDefault();
       dragList = listEl;
-      dragState = { want: !state.selected.has(row.id), started: false, startRowEl: rowEl, startRow: row };
-    }, true);
+      dragState = {
+        want: !state.selected.has(startRow.id),
+        started: false,
+        rowsInfo,
+      };
+      dragState.anchorIndex = index;
+    };
+
+    document.addEventListener('mousedown', onMouseDown, true);
+    dragMouseDownHandler = onMouseDown;
 
     listEl.addEventListener('click', (event) => {
       if (Date.now() < suppressClickUntil) {
@@ -290,28 +357,20 @@ export async function mount(wrapper, ctx) {
 
   function handleDragMove(event) {
     if (!dragState || !dragList) return;
-    const rowEl = rowFromPoint(event.clientX, event.clientY);
-    if (!rowEl) return;
     if (!dragState.started) {
       dragState.started = true;
       dragList.classList.add('bill-dragging');
-      if (paintRow(dragState.startRowEl, dragState.startRow, dragState.want)) {
-        updateCounterBar();
-        updateExportButtons();
-      }
+      document.body.classList.add('bill-dragging-global');
     }
-    const row = rowFromRowEl(rowEl);
-    if (!row || row.direction === 'other') return;
-    if (paintRow(rowEl, row, dragState.want)) {
-      updateCounterBar();
-      updateExportButtons();
-    }
+    const current = rowIndexAtY(dragState.rowsInfo, event.clientY);
+    if (current >= 0) paintDragRange(dragState.rowsInfo, dragState.anchorIndex, current);
   }
 
   function handleDragEnd() {
     if (!dragState) return;
     const started = dragState.started;
     if (dragList) dragList.classList.remove('bill-dragging');
+    document.body.classList.remove('bill-dragging-global');
     dragState = null;
     dragList = null;
     if (started) suppressClickUntil = Date.now() + 380;
@@ -362,16 +421,23 @@ export async function mount(wrapper, ctx) {
   }
 
   /* ---------------------- 模板 ---------------------- */
-  function templateMeta(direction) {
+  const PLATFORM_TEMPLATE_LABELS = { wechat: '微信支付', alipay: '支付宝' };
+
+  function templateMeta(platform, direction) {
     const templates = (state.data && state.data.templates) || {};
-    return templates[direction] || { builtin: true, custom: false, updatedAt: '' };
+    const group = templates[platform] || {};
+    return group[direction] || { builtin: true, custom: false, updatedAt: '' };
   }
 
-  async function openTemplateEditor(direction) {
-    const label = direction === 'income' ? '收入模板' : '支出模板';
+  function templateTitle(platform, direction) {
+    return PLATFORM_TEMPLATE_LABELS[platform] + ' · ' + (direction === 'income' ? '收入模板' : '支出模板');
+  }
+
+  async function openTemplateEditor(platform, direction) {
+    const title = templateTitle(platform, direction);
     let data;
     try {
-      data = await api('bill.template.text', { direction });
+      data = await api('bill.template.text', { platform, direction });
     } catch (error) {
       return;
     }
@@ -393,11 +459,11 @@ export async function mount(wrapper, ctx) {
         h('span', {}, '可用占位符：'),
         h('span', { class: 'bill-template-editor-codes' }, placeholders.join('  '))),
       h('div', { class: 'bill-template-editor-hint' },
-        '两行明细：含 ',
-        h('code', {}, '{{商品说明}}'),
-        ' 的行用于支付宝，不含的那行用于微信。'));
+        platform === 'alipay'
+          ? '支付宝模板可以用 {{商品说明}} 占位符，保存后只影响支付宝明细。'
+          : '微信模板不需要 {{商品说明}}，保存后只影响微信明细。'));
     ui.dialog({
-      title: '在线编辑' + label,
+      title: '在线编辑 · ' + title,
       wide: true,
       body,
       actions: [
@@ -407,12 +473,13 @@ export async function mount(wrapper, ctx) {
           variant: 'primary',
           onClick: async () => {
             const saved = await api('bill.template.save_text', {
+              platform,
               direction,
               text: textarea.value || '',
             });
             if (saved && saved.state) applyState(saved.state, { resetSelection: false });
             render();
-            ui.toast((direction === 'income' ? '收入' : '支出') + '模板已保存', 'success');
+            ui.toast(title + '已保存', 'success');
             return true;
           },
         },
@@ -421,27 +488,29 @@ export async function mount(wrapper, ctx) {
     setTimeout(() => textarea.focus(), 80);
   }
 
-  async function downloadTemplate(direction) {
+  async function downloadTemplate(platform, direction) {
     try {
-      const data = await api('bill.template.download', { direction }, { silent: false });
+      const data = await api('bill.template.download', { platform, direction }, { silent: false });
       ui.toast('默认模板已保存到 ' + (data.path || '导出目录'), 'success', { timeout: 3600 });
     } catch (error) { /* api 已 toast */ }
   }
 
-  function uploadTemplate(direction, file) {
+  function uploadTemplate(platform, direction, file) {
     if (state.busy || !file) return;
     if (!/\.docx$/i.test(file.name || '')) {
       ui.toast('请选择 .docx 格式的模板文件', 'error');
       return;
     }
+    const title = templateTitle(platform, direction);
     state.busy = true;
-    state.uploading = 'template-' + direction;
+    state.uploading = 'template-' + platform + '-' + direction;
     render();
-    const prefix = direction === 'income' ? '收入' : '支出';
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/upload_bill');
     xhr.setRequestHeader('X-Bill-Kind', 'template');
-    xhr.setRequestHeader('X-File-Name', encodeURIComponent(prefix + '_' + file.name));
+    xhr.setRequestHeader('X-Bill-Platform', platform);
+    xhr.setRequestHeader('X-Bill-Direction', direction);
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(title + '_' + file.name));
     xhr.addEventListener('load', () => {
       let data = {};
       try { data = JSON.parse(xhr.responseText || '{}'); } catch (error) { /* 忽略 */ }
@@ -450,7 +519,7 @@ export async function mount(wrapper, ctx) {
       if (data && data.ok && data.state) {
         applyState(data.state, { resetSelection: false });
         render();
-        ui.toast((direction === 'income' ? '收入' : '支出') + '模板已更新', 'success');
+        ui.toast(title + '已更新', 'success');
       } else {
         render();
         ui.toast((data && (data.error || data.message)) || '模板上传失败', 'error');
@@ -465,10 +534,10 @@ export async function mount(wrapper, ctx) {
     xhr.send(file);
   }
 
-  async function resetTemplate(direction) {
+  async function resetTemplate(platform, direction) {
     if (state.busy) return;
     try {
-      const data = await api('bill.template.reset', { direction });
+      const data = await api('bill.template.reset', { platform, direction });
       applyState(data.state || {}, { resetSelection: false });
       render();
       ui.toast('已恢复默认模板', 'success');
@@ -654,7 +723,7 @@ export async function mount(wrapper, ctx) {
     });
     return ui.sectionCard({
       title: '预览与筛选',
-      desc: '默认全部勾选，取消勾选的明细不会出现在导出的文档里；按住鼠标左键上下拖动可批量勾选 / 取消。',
+      desc: '默认全部勾选，取消勾选的明细不会出现在导出的文档里；在列表或它左右两侧的空白处按住鼠标左键上下拖动，可批量勾选 / 取消。',
       icon: 'scan',
       children: [
         h('div', { class: 'bill-toolbar' },
@@ -799,44 +868,56 @@ export async function mount(wrapper, ctx) {
 
   function templateCard() {
     if (!state.data) return null;
-    const row = (direction, label) => {
-      const meta = templateMeta(direction);
-      const uploadInput = ensureInput('template-' + direction, '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    const platforms = (state.data.templatePlatforms && state.data.templatePlatforms.length)
+      ? state.data.templatePlatforms
+      : [{ key: 'wechat', label: '微信支付' }, { key: 'alipay', label: '支付宝' }];
+    const templateRow = (platform, direction, label) => {
+      const meta = templateMeta(platform, direction);
+      const inputKey = 'template-' + platform + '-' + direction;
+      const uploadInput = ensureInput(inputKey, '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document');
       uploadInput.addEventListener('change', () => {
         const file = uploadInput.files && uploadInput.files[0];
         uploadInput.value = '';
-        if (file) uploadTemplate(direction, file);
+        if (file) uploadTemplate(platform, direction, file);
       });
-      return h('div', { class: 'bill-template-row' },
+      const rowEl = h('div', { class: 'bill-template-row' },
         h('span', { class: 'bill-template-text' },
           h('span', { class: 'bill-template-name' }, label),
           h('span', { class: 'bill-template-desc' },
             meta.custom ? '自定义模板' + (meta.updatedAt ? ' · ' + meta.updatedAt : '') : '默认模板')),
         h('span', { class: 'bill-template-actions' },
           (() => {
-            const btn = ui.button({ label: '在线编辑', icon: 'doc', variant: 'ghost', size: 'sm', disabled: state.busy, onClick: () => openTemplateEditor(direction) });
-            btn.setAttribute('data-testid', 'bill-template-edit-' + direction);
+            const btn = ui.button({
+              label: '在线编辑', icon: 'doc', variant: 'ghost', size: 'sm', disabled: state.busy,
+              onClick: () => openTemplateEditor(platform, direction),
+            });
+            btn.setAttribute('data-testid', 'bill-template-edit-' + platform + '-' + direction);
             return btn;
           })(),
-          ui.button({ label: '下载模板', icon: 'save', variant: 'ghost', size: 'sm', onClick: () => downloadTemplate(direction) }),
+          ui.button({ label: '下载模板', icon: 'save', variant: 'ghost', size: 'sm', onClick: () => downloadTemplate(platform, direction) }),
           ui.button({ label: meta.custom ? '更换' : '上传', icon: 'plus', variant: 'ghost', size: 'sm', disabled: state.busy, onClick: () => uploadInput.click() }),
           meta.custom
-            ? ui.button({ label: '恢复默认', icon: 'refresh', variant: 'ghost', size: 'sm', disabled: state.busy, onClick: () => resetTemplate(direction) })
+            ? ui.button({ label: '恢复默认', icon: 'refresh', variant: 'ghost', size: 'sm', disabled: state.busy, onClick: () => resetTemplate(platform, direction) })
             : null),
         uploadInput);
+      rowEl.setAttribute('data-testid', 'bill-template-row-' + platform + '-' + direction);
+      return rowEl;
     };
+    const groups = platforms.map((platform) => h('div', { class: 'bill-template-group', 'data-testid': 'bill-template-group-' + platform.key },
+      h('div', { class: 'bill-template-group-title' }, platform.label),
+      templateRow(platform.key, 'expense', '支出模板'),
+      templateRow(platform.key, 'income', '收入模板')));
     const body = h('div', { class: 'bill-templates' },
-      row('expense', '支出模板'),
-      row('income', '收入模板'),
+      ...groups,
       h('div', { class: 'bill-template-tip' },
-        h('span', {}, '模板里含 '),
+        h('span', {}, '微信、支付宝模板分开设置，各有收入、支出两份。模板里含 '),
         h('code', {}, '{{序号}}'),
-        h('span', {}, ' 的段落会按每条明细重复，其余段落只出现一次。默认模板有两行明细：含 '),
+        h('span', {}, ' 的段落会按每条明细重复，其余段落只出现一次。支付宝模板可以用 '),
         h('code', {}, '{{商品说明}}'),
-        h('span', {}, ' 的那行用于支付宝，不含的那行用于微信。在线编辑丢掉了 Word 里的字体设置（会按默认排版生成），想保留排版请下载模板改完再上传。')));
+        h('span', {}, '，微信模板不需要。在线编辑会按默认排版生成（丢掉 Word 字体设置），想保留排版请下载模板改完再上传。')));
     const collapse = ui.collapsible({
       title: '自定义模板',
-      desc: '想换说法或改排版？可以直接在线编辑，也可以下载模板用 Word 改完再上传。',
+      desc: '微信、支付宝分开设置；可以直接在线编辑，也可以下载模板用 Word 改完再上传。',
       icon: 'file',
       open: state.templateOpen,
       children: [body],
@@ -900,6 +981,11 @@ export async function mount(wrapper, ctx) {
     disposed = true;
     document.removeEventListener('mousemove', handleDragMove);
     document.removeEventListener('mouseup', handleDragEnd);
+    if (dragMouseDownHandler) {
+      document.removeEventListener('mousedown', dragMouseDownHandler, true);
+      dragMouseDownHandler = null;
+    }
+    dragSurface = null;
     if (window.__RT_E2E_BILL) window.__RT_E2E_BILL = null;
   };
 }

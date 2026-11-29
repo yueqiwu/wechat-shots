@@ -55,7 +55,7 @@
             低配电脑也能跑，不装 Python，不上传任何内容。
           </p>
           <div class="hero-cta">
-            <a class="btn btn-primary btn-lg" data-download href="https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.13-win64.zip" download>
+            <a class="btn btn-primary btn-lg" data-download href="https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.14-win64.zip" download>
               <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4.5 20.5h15"/></svg>
               下载 Windows 版
               <span class="btn-meta" data-size>约 23.5 MB</span>
@@ -125,7 +125,7 @@
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z"/><path d="M13.5 3.5V8H18"/><path d="M9 12.5h6M9 16h4"/></svg>
             </div>
             <h3>交易明细 Word / TXT</h3>
-            <p>导入微信支付、支付宝的交易明细 PDF，预览勾选后按模板导出收入、支出文档，支持分开导出或合并导出。</p>
+            <p>导入微信支付、支付宝的交易明细 PDF，预览勾选后按模板导出收入、支出文档；微信/支付宝模板分开设置，支持分开导出或合并导出。</p>
           </article>
           <article class="card feature reveal">
             <div class="f-icon icon-green">
@@ -225,11 +225,11 @@
             <p class="eyebrow">Windows 电脑版</p>
             <h2>下载笔录工具箱</h2>
             <p class="download-sub">
-              当前版本 <b data-version>1.0.13</b> · Windows 10 / 11 64 位 ·
+              当前版本 <b data-version>1.0.14</b> · Windows 10 / 11 64 位 ·
               <span data-size>约 23.5 MB</span>，解压即用
             </p>
             <div class="download-actions">
-              <a class="btn btn-primary btn-lg" data-download href="https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.13-win64.zip" download>
+              <a class="btn btn-primary btn-lg" data-download href="https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.14-win64.zip" download>
                 <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4.5 20.5h15"/></svg>
                 下载 Windows 版
               </a>
@@ -238,14 +238,14 @@
             <p class="download-hint" data-folder-hint>下载后解压，双击「笔录工具箱.exe」即可运行。首次使用会引导开启 USB 调试。</p>
           </div>
           <aside class="download-side">
-            <h3>更新说明 <span class="ver-chip" data-version>1.0.13</span></h3>
+            <h3>更新说明 <span class="ver-chip" data-version>1.0.14</span></h3>
             <ul class="notes" data-notes>
-              <li>手机截图导出现在默认直接保存每屏截图（不再自动拼接），相邻截图保留约 20%～30% 重叠；需要连续长图时可在导出选项打开「自动拼接成长图」</li>
-              <li>「自动拼接成长图」改为高级可选（默认关闭，会记住选择）；「只保存每屏截图」时若开启「自动裁掉状态栏与输入框」，每屏截图也会裁掉状态栏、标题栏与输入框</li>
-              <li>修复长图或每屏截图中间反复出现输入框、状态栏与标题栏的问题（截图/拼接统一按同一套裁剪边界处理）</li>
-              <li>截图张数不设上限；超过 2600 张时自动分段处理，内存只与单段有关</li>
-              <li>完整保留此前版本的数据/导出目录在安装文件夹、原始截图去重、交易明细 Word/TXT、自动更新等功能</li>
-            </ul>
+    <li>交易明细预览支持在列表左右两侧的空白处按住鼠标左键上下拖动，批量勾选 / 取消（按拖动区间生效）</li>
+    <li>微信支付、支付宝模板分开设置：各含「收入」「支出」两份，共 4 份，可分别在线编辑、下载、上传或恢复默认</li>
+    <li>默认模板首行改为「我微信一共转账{{笔数}}笔，共计{{总金额}}元；」「我支付宝一共转账{{笔数}}笔，共计{{总金额}}元；」（收入为「收到」）</li>
+    <li>应用内更新完成后会校验启动文件并重试自动重启，日志记录重启进程号；仍失败可在 update.log 查看原因</li>
+    <li>其余为 1.0.13 的默认不拼接、20%～30% 重叠、1.0.12 便携数据/导出目录、1.0.7 超 2600 张分段拼接等功能</li>
+  </ul>
             <p class="publish-date">发布于 <span data-date>2026-11-29</span></p>
           </aside>
         </div>
@@ -300,7 +300,7 @@
           </details>
           <details>
             <summary>交易明细可以导出成什么格式？</summary>
-            <p>支持 Word（.docx）和纯文本（.txt）两种。两种格式使用同一套模板文案，可以选择微信和支付宝分开导出，也可以合并成一个文档。</p>
+            <p>支持 Word（.docx）和纯文本（.txt）两种，使用同一套模板文案。微信支付、支付宝模板分开设置（各含收入/支出两份，共 4 份），可以选择分开导出，也可以合并成一个文档。</p>
           </details>
           <details>
             <summary>需要安装 Python 或其它运行库吗？</summary>
@@ -312,7 +312,7 @@
           </details>
           <details>
             <summary>以前装过旧版本，怎么更新？</summary>
-            <p>1.0.7 起支持应用内自动更新：启动后会自动检查并下载，完成后自动替换重开。如果当前是更早的版本，请手动下载一次 1.0.13 覆盖安装。</p>
+            <p>1.0.7 起支持应用内自动更新：启动后会自动检查并下载，完成后自动替换重开。如果当前是更早的版本，请手动下载一次 1.0.14 覆盖安装。</p>
           </details>
           <details class="faq-item">
             <summary>数据和导出的文件保存在哪里？</summary>
@@ -327,7 +327,7 @@
       <div class="wrap final-inner reveal">
         <h2>把聊天记录，整理成能直接提交的文档</h2>
         <p>Windows 10 / 11 · 解压即用 · 全程本机处理</p>
-        <a class="btn btn-primary btn-lg" data-download href="https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.13-win64.zip" download>下载笔录工具箱</a>
+        <a class="btn btn-primary btn-lg" data-download href="https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.14-win64.zip" download>下载笔录工具箱</a>
       </div>
     </section>
   </main>

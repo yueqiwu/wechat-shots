@@ -208,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw_name = self.headers.get("X-File-Name") or "bill.pdf"
         kind = (self.headers.get("X-Bill-Kind") or "wechat").strip().lower()
+        platform = (self.headers.get("X-Bill-Platform") or "").strip().lower()
+        direction = (self.headers.get("X-Bill-Direction") or "").strip().lower()
         try:
             from urllib.parse import unquote  # noqa: PLC0415
             raw_name = unquote(raw_name)
@@ -241,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "上传中断，请重试"})
             return
         try:
-            result = api.upload_bill(target, raw_name, kind)
+            result = api.upload_bill(target, raw_name, kind, platform=platform, direction=direction)
         except Exception as exc:  # noqa: BLE001
             log.warning("解析上传的交易明细失败：%s", exc)
             self._send_json({"ok": False, "error": str(exc)})
