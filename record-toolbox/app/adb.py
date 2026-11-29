@@ -283,10 +283,23 @@ class Adb:
         self.run(["shell", "input", "keyevent", str(code)], timeout=20, serial=serial)
 
     def wake(self, serial: str | None = None) -> None:
-        """点亮并保持唤醒（截图期间避免息屏）。"""
+        """点亮屏幕、尝试收掉锁屏界面，并在截图期间保持常亮。
+
+        息屏或锁屏状态下 `screencap` 往往返回全黑图，所以开始截图前先调用这里；
+        若手机设置了密码/指纹锁，`wm dismiss-keyguard` 不会绕过安全锁，会保持锁屏，
+        此时由前端提示用户手工解锁。
+        """
         try:
-            self.run(["shell", "input", "keyevent", "224"], timeout=10, serial=serial)
             self.run(["shell", "svc", "power", "stayon", "true"], timeout=10, serial=serial)
+        except AdbError:
+            pass
+        for key in ("224", "82"):
+            try:
+                self.run(["shell", "input", "keyevent", key], timeout=10, serial=serial)
+            except AdbError:
+                pass
+        try:
+            self.run(["shell", "wm", "dismiss-keyguard"], timeout=10, serial=serial)
         except AdbError:
             pass
 

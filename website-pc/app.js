@@ -8,15 +8,15 @@
 
   const MANIFEST_URL = "https://qipaclub.top/wechat-shots-app/record-toolbox-version.json";
   const FALLBACK = {
-    version: '1.0.15',
-    zip: 'https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.15-win64.zip',
-    size: 24700000,
-    publishedAt: '2026-11-30T02:10:00+08:00',
+    version: '1.0.16',
+    zip: 'https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.16-win64.zip',
+    size: 24670000,
+    publishedAt: '2026-11-30T02:25:00+08:00',
     notes: [
-      '无线连接：配对成功后自动发现连接端口并连接，不用再手工填端口',
-      '无线连接页新增「自动发现并连接」按钮，一键扫描同一 Wi-Fi 下的手机并连接',
-      '修复「扫描附近设备」解析不到设备的问题；连接失败时提示改用手机「无线调试」页面的动态端口（不是 5555）',
-      '其余为 1.0.14 的交易明细左右空白拖动批量勾选、微信支付宝模板分开、更新后自动重启等',
+      '修复开始截图时第一屏可能是黑图：开始导出前自动点亮 / 唤醒手机并保持亮屏',
+      '第一屏画面异常（息屏、锁屏）会自动唤醒重试；仍黑屏则提示先解锁手机再试',
+      '导出结束自动恢复手机原来的常亮设置',
+      '其余为 1.0.15 的无线连接修复（配对后自动连接、自动发现按钮、动态端口提示）等',
       '更早版本请手动下载一次本版本，之后可应用内自动更新',
     ],
   };

@@ -959,6 +959,29 @@ export function mount(root, ctx) {
     }
   }
 
+/* 判断截图是否几乎全黑（手机息屏/锁屏时 screencap 会返回黑图）。 */
+async function imageIsNearlyBlack(url, threshold = 6) {
+  try {
+    const image = await loadImage(url);
+    const size = 48;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(image, 0, 0, size, size);
+    const data = context.getImageData(0, 0, size, size).data;
+    let total = 0;
+    for (let index = 0; index < data.length; index += 4) {
+      total += data[index] * 0.299 + data[index + 1] * 0.587 + data[index + 2] * 0.114;
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+    return total / (data.length / 4) < threshold;
+  } catch (error) {
+    return false;
+  }
+}
+
   /* ---------------- 开始导出 ---------------- */
   async function startExport() {
     if (busy) return;
@@ -985,6 +1008,7 @@ export function mount(root, ctx) {
     capture = { overlaps: [], startedAt: Date.now(), stopReason: '', chatHeight: 0, lastOverlap: null };
     setupError = '';
     previewTried = true;
+    let wakeSerial = '';
     setGuard();
     renderRunning();
     publishDebug();
@@ -1015,7 +1039,10 @@ export function mount(root, ctx) {
         return;
       }
       let serial = device.serial;
+      wakeSerial = serial;
       try { await api('wake', { serial }, { silent: true }); } catch (error) { /* 忽略 */ }
+      /* 刚点亮屏幕时，系统可能还来不及合成画面，先等一小会儿再截第一屏。 */
+      await sleep(500);
       const adoptSerial = (response) => {
         if (response && response.serial && response.serial !== serial) {
           serial = response.serial;
@@ -1047,11 +1074,28 @@ export function mount(root, ctx) {
           '之后会根据上一屏的实际位移自动调快/调慢滑动距离。',
       );
 
-      const first = await api('screencap', { serial, sid: sid || undefined, kind: 'adb' });
-      if (cancelled) return;
-      adoptSerial(first);
-      sid = first.sid;
-      previewSid = first.sid;
+      /* 第一屏可能是息屏/锁屏时的全黑图：先校验亮度，黑屏自动唤醒重试几次。 */
+      let first = null;
+      for (let attempt = 0; attempt <= 3; attempt += 1) {
+        const candidate = await api('screencap', { serial, sid: sid || undefined, kind: 'adb' });
+        if (cancelled) return;
+        adoptSerial(candidate);
+        sid = candidate.sid;
+        previewSid = candidate.sid;
+        const black = await imageIsNearlyBlack(
+          (candidate.shot && candidate.shot.url) || shotUrl(sid, candidate.shot.id),
+        );
+        if (!black) {
+          first = candidate;
+          break;
+        }
+        appendRunLog('第一屏画面是全黑的（手机可能刚息屏或停在锁屏），正在点亮屏幕后重试…');
+        await api('wake', { serial }, { silent: true }).catch(() => {});
+        await sleep(700 + attempt * 300);
+      }
+      if (!first) {
+        throw new Error('手机屏幕似乎没有点亮或仍处于锁屏状态，请先点亮并解锁手机，再重新开始导出。');
+      }
       shots.push(first.shot);
       let previous = await frameSignature(sid, first.shot);
       capture.lastShot = first.shot;
@@ -1180,7 +1224,9 @@ export function mount(root, ctx) {
       } else {
         runProcessing();
       }
+      if (wakeSerial) api('stayoff', { serial: wakeSerial }, { silent: true }).catch(() => {});
     } catch (error) {
+      if (wakeSerial) api('stayoff', { serial: wakeSerial }, { silent: true }).catch(() => {});
       cancelled = true;
       busy = null;
       ctx.clearLeaveGuard && ctx.clearLeaveGuard();
