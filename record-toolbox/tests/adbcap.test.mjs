@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from '../web/js/stitch.js';
-import { detectCropFromShots } from '../web/js/adbcap.js';
+import { detectCropFromShots, planWithSkipTop } from '../web/js/adbcap.js';
 
 const W = 144;
 
@@ -167,4 +167,30 @@ test('detectCropFromShots：状态栏时钟/电量变化时仍能裁掉整条状
   );
   assert.ok(Math.abs(crop.botPx - (viewH - botBar) * scale) <= 4, `botPx=${crop.botPx}`);
   assert.ok(crop.contentRows >= contentH - 4, `contentRows=${crop.contentRows}`);
+});
+
+test('planWithSkipTop：跳过顶部像素后调整 cuts（分段导出用）', () => {
+  const plan = { cuts: Int32Array.from([0, 400, 800, 1200]), pageCount: 3, masterH: 1200, topPx: 10 };
+  assert.equal(planWithSkipTop(plan, 0), plan, 'skip=0 时原样返回');
+  assert.equal(planWithSkipTop(plan, -5), plan, '负数按 0 处理');
+
+  const half = planWithSkipTop(plan, 250);
+  assert.deepEqual(Array.from(half.cuts), [250, 400, 800, 1200]);
+  assert.equal(half.pageCount, 3);
+  assert.equal(half.masterH, 1200);
+  assert.equal(half.topPx, 10);
+
+  const aligned = planWithSkipTop(plan, 400);
+  assert.deepEqual(Array.from(aligned.cuts), [400, 800, 1200]);
+  assert.equal(aligned.pageCount, 2);
+
+  const all = planWithSkipTop(plan, 1200);
+  assert.equal(all, null, '整段都在跳过区域时返回 null');
+});
+
+test('planWithSkipTop：末页不足一页时跳过整页并保留尾部', () => {
+  const plan = { cuts: Int32Array.from([0, 500, 900, 1000]), pageCount: 3 };
+  const trimmed = planWithSkipTop(plan, 700);
+  assert.deepEqual(Array.from(trimmed.cuts), [700, 900, 1000]);
+  assert.equal(trimmed.pageCount, 2);
 });

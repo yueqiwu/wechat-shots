@@ -78,6 +78,39 @@ function parseProgress(a, b) {
   return { phase, fraction };
 }
 
+/** 单段最多分析的截图数（与 stitch.analyze 的默认 maxFrames 一致，避免抽样丢帧）。 */
+const ANALYZE_CHUNK_LIMIT = 2600;
+
+/** 测试可注入更小的分段长度（window.__RT_CHUNK_SHOTS），用于验证跨段拼接。 */
+function analyzeChunkLimit() {
+  const override = Number(typeof window !== 'undefined' ? window.__RT_CHUNK_SHOTS : 0);
+  if (Number.isFinite(override) && override >= 3) return Math.round(override);
+  return ANALYZE_CHUNK_LIMIT;
+}
+
+/**
+ * 把 shots 切成若干窗口：每段最多 limit 张，相邻窗口重叠 1 张
+ * （窗口首帧 = 上一窗口末帧，用于保证两段之间的内容连续），
+ * 末尾不足 3 张时并入前一段，避免出现无法分析的小段。
+ */
+function buildShotWindows(total, limit) {
+  const count = Math.round(Number(total) || 0);
+  if (count <= 0) return [];
+  if (!Number.isFinite(limit) || limit < 3 || count <= limit) return [{ start: 0, end: count }];
+  const windows = [];
+  let start = 0;
+  while (count - start > limit) {
+    windows.push({ start, end: start + limit });
+    start += limit - 1;
+  }
+  const tail = count - start;
+  if (tail > 0) {
+    if (tail < 3 && windows.length) windows[windows.length - 1].end = count;
+    else windows.push({ start, end: count });
+  }
+  return windows;
+}
+
 /* ------------------------------------------------------------------ e2e 旁路截图源 */
 /** 返回注入的 dataURL 列表（最旧→最新）；未开启旁路时返回 null。 */
 function e2eShotDataUrls() {
@@ -777,7 +810,7 @@ export function mount(root, ctx) {
       icon: 'play',
       variant: 'primary',
       block: true,
-      disabled: !device && !e2eBypass,
+      disabled: !device && !e2eBypass && !E2E_MODE,
       onClick: () => startExport(),
     });
     startBtn.setAttribute('data-testid', 'export-start');
@@ -1227,32 +1260,20 @@ export function mount(root, ctx) {
     }
     try {
       addProcLog(`开始分析 ${shots.length} 张截图…`);
-      const analysis = await modules.adbcap.analyzeShots(sid, shots, {
-        cropStatusInput: settings().crop_status_input !== false,
-      }, (a, b) => {
-        if (cancelled) return;
-        const parsed = parseProgress(a, b);
-        if (parsed.phase) procPhase = parsed.phase;
-        if (parsed.fraction !== null) procProgress = Math.max(procProgress, 0.04 + parsed.fraction * 0.52);
+      const chunkLimit = analyzeChunkLimit();
+      const windows = buildShotWindows(shots.length, chunkLimit);
+      if (windows.length > 1) {
+        addProcLog(`截图较多（${shots.length} 张），分 ${windows.length} 段依次分析拼接，每段最多 ${chunkLimit} 张；内存占用只与单段大小有关，不会随总张数增长。`);
+        procPhase = `正在分析第 1/${windows.length} 段…`;
         updateProcessing();
-      });
-      if (cancelled) return;
-      procProgress = Math.max(procProgress, 0.56);
-      procPhase = '正在拼接长图…';
-      updateProcessing();
-      addProcLog('重叠分析完成，开始拼接长图。');
-      const crop = computeCrop(analysis, settings().crop_status_input !== false);
-      const cropHpx = Math.max(360, crop.botPx - crop.topPx);
-      const factor = TILE_FACTORS[settings().page_height] || TILE_FACTORS.standard;
-      const tileH = Math.max(240, Math.round(cropHpx * factor));
-      addProcLog(`内容区域：y=${Math.round(crop.topPx)}–${Math.round(crop.botPx)} px，每页高度 ${tileH} px`);
-      const plan = modules.stitch.planMaster(analysis, crop.topPx, crop.botPx, tileH);
-      const planStats = (plan && plan.stats) || {};
-      const planOverlap = Number.isFinite(planStats.medianOverlapRatio) ? planStats.medianOverlapRatio : null;
+      }
+      let cropPx = null;
+      let tileH = 0;
+      let overlapRatio = null;
+      let masterHSum = 0;
       const thumbnails = [];
       const THUMB_LIMIT = 60; // 结果页只预览前 60 页
-      const measuredOverlap = planOverlap !== null ? planOverlap
-        : (capture.overlaps.length ? average(capture.overlaps) : null);
+      const initialOverlap = capture.overlaps.length ? average(capture.overlaps) : null;
       const streamMeta = {
         contact: exportOpts.contact || '',
         method: '手机截图',
@@ -1260,7 +1281,7 @@ export function mount(root, ctx) {
         folderName: buildFolderName(),
         stats: {
           shots: shots.length,
-          overlapPercent: measuredOverlap !== null ? Math.round(measuredOverlap * 1000) / 10 : null,
+          overlapPercent: initialOverlap !== null ? Math.round(initialOverlap * 1000) / 10 : null,
         },
       };
       // 逐页流式写盘：每页渲染完立即交给本地服务保存，内存里只保留一页 canvas 和
@@ -1275,26 +1296,73 @@ export function mount(root, ctx) {
         return;
       }
       try {
-        await modules.adbcap.renderShotPages(plan, sid, shots, tileH, async (page) => {
-          if (cancelled || !page || !page.canvas) return;
-          await saver.addPage(page.index, page.canvas);
-          if (thumbnails.length < THUMB_LIMIT) {
-            const src = canvasThumbnail(page.canvas, 200, 0.72);
-            if (src) thumbnails.push({ src, label: pad3(thumbnails.length + 1) + ' 页' });
-          }
-          releaseCanvas(page.canvas);
-          const expected = (plan && plan.pageCount) || saver.pageCount + 1;
-          procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + (saver.pageCount / Math.max(1, expected)) * 0.34));
-          procPhase = `正在生成第 ${saver.pageCount} 页…`;
-          updateProcessing();
-        }, (a, b) => {
-          if (cancelled) return;
-          const parsed = parseProgress(a, b);
-          if (parsed.fraction !== null) {
-            procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + parsed.fraction * 0.34));
+        for (let wi = 0; wi < windows.length; wi += 1) {
+          const win = windows[wi];
+          const windowShots = shots.slice(win.start, win.end);
+          if (windows.length > 1) {
+            procPhase = `正在分析第 ${wi + 1}/${windows.length} 段…`;
             updateProcessing();
           }
-        });
+          const analysis = await modules.adbcap.analyzeShots(sid, windowShots, {
+            cropStatusInput: cropPx ? false : settings().crop_status_input !== false,
+            maxFrames: chunkLimit + 8,
+          }, (a, b) => {
+            if (cancelled) return;
+            const parsed = parseProgress(a, b);
+            if (parsed.phase) {
+              procPhase = parsed.phase + (windows.length > 1 ? `（第 ${wi + 1}/${windows.length} 段）` : '');
+            }
+            if (parsed.fraction !== null) {
+              const overall = (wi + parsed.fraction) / windows.length;
+              procProgress = Math.max(procProgress, 0.04 + overall * 0.52);
+              updateProcessing();
+            }
+          });
+          if (cancelled) {
+            await saver.abort(true);
+            activeSaver = null;
+            return;
+          }
+          if (!cropPx) {
+            const crop = computeCrop(analysis, settings().crop_status_input !== false);
+            cropPx = { topPx: Math.round(crop.topPx), botPx: Math.round(crop.botPx) };
+            const cropHpx0 = Math.max(360, cropPx.botPx - cropPx.topPx);
+            const factor = TILE_FACTORS[settings().page_height] || TILE_FACTORS.standard;
+            tileH = Math.max(240, Math.round(cropHpx0 * factor));
+            const planStats = analysis.stats || {};
+            if (Number.isFinite(planStats.medianOverlapRatio)) overlapRatio = planStats.medianOverlapRatio;
+            addProcLog(`内容区域：y=${cropPx.topPx}–${cropPx.botPx} px，每页高度 ${tileH} px`);
+          }
+          const cropHpx = Math.max(360, cropPx.botPx - cropPx.topPx);
+          procPhase = windows.length > 1 ? `正在拼接第 ${wi + 1}/${windows.length} 段…` : '正在拼接长图…';
+          updateProcessing();
+          const plan = modules.stitch.planMaster(analysis, cropPx.topPx, cropPx.botPx, tileH);
+          // 第 2 段起，窗口首帧与上一段末帧相同，master 顶部 cropHpx 像素是重复内容，渲染时跳过。
+          const skipTopPx = wi > 0 ? cropHpx : 0;
+          const before = saver.pageCount;
+          await modules.adbcap.renderShotPages(plan, sid, windowShots, tileH, async (page) => {
+            if (cancelled || !page || !page.canvas) return;
+            await saver.addPage(saver.pageCount, page.canvas);
+            if (thumbnails.length < THUMB_LIMIT) {
+              const src = canvasThumbnail(page.canvas, 200, 0.72);
+              if (src) thumbnails.push({ src, label: pad3(thumbnails.length + 1) + ' 页' });
+            }
+            releaseCanvas(page.canvas);
+            const windowTotal = Math.max(1, (plan && plan.pageCount) || 1);
+            const windowDone = Math.min(1, (saver.pageCount - before) / windowTotal);
+            procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + ((wi + windowDone) / windows.length) * 0.34));
+            procPhase = `正在生成第 ${saver.pageCount} 页…` + (windows.length > 1 ? `（第 ${wi + 1}/${windows.length} 段）` : '');
+            updateProcessing();
+          }, (a, b) => {
+            if (cancelled) return;
+            const parsed = parseProgress(a, b);
+            if (parsed.fraction !== null) {
+              procProgress = Math.min(0.96, Math.max(procProgress, 0.6 + ((wi + parsed.fraction) / windows.length) * 0.34));
+              updateProcessing();
+            }
+          }, { skipTopPx });
+          masterHSum += Math.max(0, (Number(plan && plan.masterH) || 0) - skipTopPx);
+        }
       } catch (error) {
         await saver.abort(true);
         activeSaver = null;
@@ -1324,10 +1392,13 @@ export function mount(root, ctx) {
         dir: saved.dir,
         zip: saved.zip,
       });
+      const measuredOverlap = overlapRatio !== null
+        ? overlapRatio
+        : (initialOverlap !== null ? initialOverlap : null);
       result = {
         pages: thumbnails,
         pageCount: saved.pageCount,
-        masterH: plan && plan.masterH ? plan.masterH : null,
+        masterH: masterHSum > 0 ? masterHSum : null,
         overlap: measuredOverlap,
         elapsed: capture.elapsed || Date.now() - capture.startedAt,
         stopReason: capture.stopReason,

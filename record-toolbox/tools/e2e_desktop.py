@@ -346,10 +346,16 @@ def scenario_static(cdp: CDP, port: int, out_dir: str) -> None:
     cdp.js("""(() => { const el=document.querySelector('[data-testid="home-card-adb"]'); if(el){el.click();return true;}
       const hit=[...document.querySelectorAll('button,div')].find(e=>e.innerText&&e.innerText.includes('手机截图导出')); if(hit){hit.click();return true;} return false; })()""")
     time.sleep(1.2)
+    # 先注入截图再切到「导出截图」页：该页渲染时会检查注入的截图来启用「开始导出」按钮。
+    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; true")
     cdp.js("""(() => { const b=document.querySelector('[data-testid="adb-tab-export"]'); if(b){b.click();return true;}
       const hit=[...document.querySelectorAll('button,div,span')].find(e=>e.innerText&&e.innerText.trim()==='导出截图'); if(hit){hit.click();return true;} return false; })()""")
     time.sleep(0.8)
     cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; true")
+    chunk = int(os.environ.get("RTB_E2E_CHUNK", "0") or 0)
+    if chunk >= 3:
+        cdp.js(f"window.__RT_CHUNK_SHOTS = {chunk}; true")
+        log(f"注入分段长度 {chunk}（验证超过单段上限时的跨段拼接）")
     cdp.shot("s1-e2e-ready.png")
     cdp.js("""(() => { const b=document.querySelector('[data-testid="export-start"]'); if(b){b.click();return true;} return false; })()""")
     t0 = time.time()

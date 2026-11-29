@@ -386,11 +386,29 @@ export async function analyzeShots(sid, shots, options = {}, onProgress) {
 }
 
 /**
+ * 截掉 plan 顶部 skipPx 像素（用于分段导出时去掉与上一段重复的窗口首帧）。
+ * 返回新的 plan（cuts 调整），若整段都在跳过区域则返回 null。
+ */
+export function planWithSkipTop(plan, skipPx) {
+  if (!plan || !plan.cuts) return plan;
+  const skip = Math.max(0, Math.round(Number(skipPx) || 0));
+  if (!skip) return plan;
+  const cuts = Array.from(plan.cuts);
+  while (cuts.length > 1 && cuts[0] < skip) {
+    if (cuts[1] <= skip) cuts.shift();
+    else cuts[0] = skip;
+  }
+  if (cuts.length < 2) return null;
+  return { ...plan, cuts: Int32Array.from(cuts), pageCount: cuts.length - 1 };
+}
+
+/**
  * 按 Plan 逐页渲染截图拼接结果（惰性分页，整图最多缓存 3 张）。
  * plan 一般来自 planMaster(analysis, crop?.topPx ?? 0, crop?.botPx ?? frameHeight, tileH)。
+ * options.skipTopPx：渲染时跳过 master 顶部的像素（分段导出用）。
  * -> 返回页数；onPage(page, i) 的 page = {index,y0,y1,width,height,canvas}
  */
-export async function renderShotPages(plan, sid, shots, tileH, onPage, onProgress) {
+export async function renderShotPages(plan, sid, shots, tileH, onPage, onProgress, options = {}) {
   if (!plan || !Array.isArray(plan.ops)) throw new StitchError('拼接方案为空');
   const provider = new ShotProvider(sid, shots);
   const ordered = provider.shots;
@@ -409,6 +427,8 @@ export async function renderShotPages(plan, sid, shots, tileH, onPage, onProgres
     ),
   );
   const pageH = tileH > 0 ? Math.round(tileH) : cropHpx;
+  const effectivePlan = planWithSkipTop(plan, options.skipTopPx);
+  if (!effectivePlan) return 0;
 
   // 整图缓存：LRU 3 张；淘汰时 ImageBitmap 主动 close() 释放内存
   const cache = new Map();
@@ -447,5 +467,5 @@ export async function renderShotPages(plan, sid, shots, tileH, onPage, onProgres
       return canvas;
     },
   };
-  return renderPages(plan, renderer, onPage, onProgress);
+  return renderPages(effectivePlan, renderer, onPage, onProgress);
 }

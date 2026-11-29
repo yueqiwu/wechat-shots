@@ -8,15 +8,15 @@
 
   const MANIFEST_URL = "https://qipaclub.top/wechat-shots-app/record-toolbox-version.json";
   const FALLBACK = {
-    version: "1.0.6",
-    zip: "https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.6-win64.zip",
-    size: 24_929_000,
+    version: "1.0.7",
+    zip: "https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.7-win64.zip",
+    size: 24_700_000,
     publishedAt: "2026-11-29",
     notes: [
-      "交易明细导出支持 Word（.docx）与纯文本（.txt）两种格式",
-      "TXT 使用同一套模板文案，UTF-8 编码，记事本可直接打开",
-      "分开导出与合并导出都支持选择格式",
-      "其余为 1.0.5 的修复与改进（ADB 长图重复栏、超长录屏流式保存、更新进度条等）",
+      "支持超过 2600 张截图：自动分段分析拼接，内存不随张数增长",
+      "超长聊天（几千张截图）也能一次完整导出",
+      "分段处像素级衔接，不重复、不缺失",
+      "其余为 1.0.6 的交易明细 Word/TXT 等功能",
     ],
   };
 
@@ -76,8 +76,6 @@
       { threshold: 0.12, rootMargin: "0px 0px -40px 0px" }
     );
     revealEls.forEach((el) => io.observe(el));
-  } else {
-    revealEls.forEach((el) => el.classList.add("is-visible"));
   }
 
   /* -------------------------------------------------- 版本信息 */
