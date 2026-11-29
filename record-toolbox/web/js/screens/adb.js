@@ -1590,6 +1590,7 @@ export function mount(root, ctx) {
       } else {
         response = await api('export.raw_shots', {
           sid,
+          ids: shots.map((shot) => shot.id),
           dir: (settings().output_dir || '').trim() || undefined,
           noOpen: E2E_MODE,
           zip: Boolean(exportOpts.zip),

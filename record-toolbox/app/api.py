@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import ctypes
+import hashlib
 import json
 import logging
 import os
@@ -470,12 +471,32 @@ def export_raw_shots(payload: dict) -> dict:
     )
     out_dir = _unique_out_dir(target_root, folder_name)
     os.makedirs(out_dir, exist_ok=True)
+    # 只保存前端真正采用的那几屏（采集时为「停稳确认」会多截一张，默认不导出）；
+    # 再按内容做一次兜底去重，避免同一画面被保存两份。
+    selected = session.shots
+    wanted = [str(item) for item in (payload.get("ids") or []) if item]
+    if wanted:
+        by_id = {shot.get("id"): shot for shot in session.shots}
+        ordered = [by_id[shot_id] for shot_id in wanted if shot_id in by_id]
+        if ordered:
+            selected = ordered
     copied = 0
-    for index, shot in enumerate(session.shots):
+    last_digest = ""
+    for shot in selected:
         src = shot.get("path") or ""
         if not src or not os.path.isfile(src):
             continue
-        shutil.copyfile(src, os.path.join(out_dir, f"{index + 1:03d}.png"))
+        try:
+            with open(src, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        if digest == last_digest:
+            continue
+        last_digest = digest
+        with open(os.path.join(out_dir, f"{copied + 1:03d}.png"), "wb") as fh:
+            fh.write(data)
         copied += 1
     if copied == 0:
         shutil.rmtree(out_dir, ignore_errors=True)
