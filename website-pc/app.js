@@ -8,15 +8,15 @@
 
   const MANIFEST_URL = "https://qipaclub.top/wechat-shots-app/record-toolbox-version.json";
   const FALLBACK = {
-    version: "1.0.7",
-    zip: "https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.7-win64.zip",
-    size: 24_700_000,
+    version: "1.0.8",
+    zip: "https://qipaclub.top/wechat-shots-app/record-toolbox-1.0.8-win64.zip",
+    size: 24_660_000,
     publishedAt: "2026-11-29",
     notes: [
-      "支持超过 2600 张截图：自动分段分析拼接，内存不随张数增长",
-      "超长聊天（几千张截图）也能一次完整导出",
-      "分段处像素级衔接，不重复、不缺失",
-      "其余为 1.0.6 的交易明细 Word/TXT 等功能",
+      "手机截图导出新增「只保存原始截图（不拼接）」选项：采集完直接保存每屏原始图片，适合先备份或拼接失败时兜底",
+      "拼接失败/截图数量不足页面新增「保存原始截图」按钮，已采集的截图也能保存下来",
+      "原始截图保存后单独展示结果（未裁剪、未拼接，按聊天时间从旧到新编号）",
+      "其余为 1.0.7 的分段拼接与 1.0.6 的交易明细 Word/TXT 等功能",
     ],
   };
 

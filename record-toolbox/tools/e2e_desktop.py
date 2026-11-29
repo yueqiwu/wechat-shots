@@ -402,9 +402,68 @@ def scenario_static(cdp: CDP, port: int, out_dir: str) -> None:
 
 
 # ---------------------------------------------------------------- 主流程
+def scenario_adb_raw(cdp: CDP, port: int, out_dir: str) -> None:
+    """只保存原始截图出口：注入合成截图 + __RT_RAW_ONLY，验证跳过拼接、按张保存。"""
+    log("场景：手机截图导出（只保存原始截图）")
+    shots_dir = os.path.join(ART, "shots")
+    paths = sorted(
+        os.path.join(shots_dir, n) for n in os.listdir(shots_dir) if n.lower().endswith(".png")
+    )
+    if len(paths) < 3:
+        raise RuntimeError(f"合成截图不足：{shots_dir}（先运行 tools/make_e2e_shots.py）")
+    urls = []
+    for path in paths:
+        with open(path, "rb") as f:
+            urls.append("data:image/png;base64," + base64.b64encode(f.read()).decode("ascii"))
+    log(f"注入 {len(urls)} 张合成截图，启用「只保存原始截图」")
+
+    post(f"http://127.0.0.1:{port}/api/settings.save", {"settings": {"output_dir": out_dir}})
+    cdp.js("window.__E2E = true; true")
+    cdp.js("""(() => { const el=document.querySelector('[data-testid="home-card-adb"]'); if(el){el.click();return true;}
+      const hit=[...document.querySelectorAll('button,div')].find(e=>e.innerText&&e.innerText.includes('手机截图导出')); if(hit){hit.click();return true;} return false; })()""")
+    time.sleep(1.2)
+    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; true")
+    cdp.js("""(() => { const b=document.querySelector('[data-testid="adb-tab-export"]'); if(b){b.click();return true;}
+      const hit=[...document.querySelectorAll('button,div,span')].find(e=>e.innerText&&e.innerText.trim()==='导出截图'); if(hit){hit.click();return true;} return false; })()""")
+    time.sleep(0.8)
+    cdp.js(f"window.__RT_E2E_SHOTS = {json.dumps(urls)}; window.__RT_RAW_ONLY = true; true")
+    cdp.shot("s4-e2e-raw-ready.png")
+    cdp.js("""(() => { const b=document.querySelector('[data-testid="export-start"]'); if(b){b.click();return true;} return false; })()""")
+    t0 = time.time()
+    txt = ""
+    while time.time() - t0 < 120:
+        time.sleep(1)
+        txt = cdp.js("document.body.innerText.slice(0, 3000)") or ""
+        if cdp.js("!!document.querySelector('[data-testid=\"export-result\"]')"):
+            break
+        if '失败' in txt and '重试' in txt:
+            cdp.shot("s4-e2e-raw-error.png")
+            raise RuntimeError("只保存原始截图出现错误：" + txt[:1200])
+    cdp.shot("s4-e2e-raw-result.png")
+    if '原始截图' not in txt:
+        raise RuntimeError("结果页没有出现「原始截图」字样：" + txt[:800])
+    log(f"原始截图保存完成 {time.time() - t0:.1f}s")
+
+    cdp.js("""(() => { const b=document.querySelector('[data-testid="export-save"]'); if(b){b.click();return true;} return false; })()""")
+    time.sleep(2.5)
+
+    dirs = [os.path.join(out_dir, n) for n in os.listdir(out_dir) if os.path.isdir(os.path.join(out_dir, n))]
+    if not dirs:
+        raise RuntimeError("保存后输出目录为空")
+    newest = max(dirs, key=os.path.getmtime)
+    pages = sorted(n for n in os.listdir(newest) if n.lower().endswith(".png"))
+    if len(pages) != len(urls):
+        raise RuntimeError(f"原始截图张数不符：{len(pages)} != {len(urls)}（{newest}）")
+    with open(os.path.join(newest, "export.json"), encoding="utf-8") as f:
+        meta = json.loads(f.read())
+    if meta.get("method") != "手机截图（原始截图）":
+        raise RuntimeError("export.json method 不是原始截图：" + json.dumps(meta, ensure_ascii=False))
+    log(f"原始截图 {len(pages)} 张，export.json：" + json.dumps(meta, ensure_ascii=False)[:300])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["home", "video", "adb", "static", "preview", "all"], default="all")
+    ap.add_argument("--only", choices=["home", "video", "adb", "static", "raw", "preview", "all"], default="all")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--debug-port", type=int, default=9333)
     args = ap.parse_args()
@@ -483,6 +542,8 @@ def main() -> int:
                 scenario_video(cdp, port, out_dir)
             if args.only in ("static", "all"):
                 scenario_static(cdp, port, out_dir)
+            if args.only == "raw":
+                scenario_adb_raw(cdp, port, out_dir)
             if args.only in ("all", "adb"):
                 scenario_adb(cdp, port, out_dir)
             if args.only == "preview":

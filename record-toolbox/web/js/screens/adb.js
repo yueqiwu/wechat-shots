@@ -324,7 +324,7 @@ export function mount(root, ctx) {
   let deviceLoading = false;
 
   let engine = { stitch: null, adbcap: null, status: 'loading' };
-  const exportOpts = { contact: '', stopMode: 'auto', zip: false };
+  const exportOpts = { contact: '', stopMode: 'auto', zip: false, rawOnly: false };
   const wireless = {
     ip: '', connectHost: '', connectPort: '5555',
     pairHost: '', pairPort: '', pairCode: '',
@@ -780,6 +780,12 @@ export function mount(root, ctx) {
       checked: exportOpts.zip,
       onChange: (checked) => { exportOpts.zip = checked; },
     });
+    const rawSwitch = switchRow({
+      label: '只保存原始截图（不拼接）',
+      desc: '采集完成后直接保存每一屏原始图片，不做裁剪和长图拼接；适合先备份，或拼接失败时兜底。',
+      checked: exportOpts.rawOnly,
+      onChange: (checked) => { exportOpts.rawOnly = checked; },
+    });
     const cropSwitch = switchRow({
       label: '自动裁掉状态栏与输入框',
       desc: '可在「设置」中修改，默认开启。',
@@ -799,6 +805,8 @@ export function mount(root, ctx) {
             h('div', { class: 'setting-label' }, '结束条件'),
             h('div', { class: 'setting-desc' }, '自动判断：连续两屏内容几乎相同就停止；手动：由你点停止。')),
           h('div', { class: 'setting-control' }, stopSeg)),
+        h('div', { class: 'settings-divider' }),
+        rawSwitch,
         h('div', { class: 'settings-divider' }),
         zipSwitch,
         cropSwitch,
@@ -890,6 +898,7 @@ export function mount(root, ctx) {
   async function startExport() {
     if (busy) return;
     const e2eUrls = e2eShotDataUrls();
+    const rawOnlyRun = exportOpts.rawOnly || (E2E_MODE && window.__RT_RAW_ONLY === true);
     const device = getActiveDevice();
     if (!device && !e2eUrls) {
       toast('请先连接手机', 'error');
@@ -922,12 +931,16 @@ export function mount(root, ctx) {
         const newest = shots[0];
         capture.lastShot = newest || null;
         capture.chatHeight = newest ? Math.max(200, (newest.height || 0) * (1 - 0.11 - 0.10)) : 0;
-        appendRunLog(`已准备好 ${shots.length} 屏截图，开始分析拼接。`);
+        appendRunLog(`已准备好 ${shots.length} 屏截图，` + (rawOnlyRun ? '按设置只保存原始截图。' : '开始分析拼接。'));
         updateRunningUI();
         capture.elapsed = Date.now() - capture.startedAt;
         const restoreFetch = installE2EShotFetch(e2eUrls);
         try {
-          await runProcessing();
+          if (rawOnlyRun) {
+            await saveRawShots();
+          } else {
+            await runProcessing();
+          }
         } finally {
           restoreFetch();
         }
@@ -1093,7 +1106,12 @@ export function mount(root, ctx) {
         updateRunningUI();
       }
       capture.elapsed = Date.now() - capture.startedAt;
-      runProcessing();
+      if (rawOnlyRun) {
+        appendRunLog('采集完成，按设置只保存原始截图（不做拼接）。');
+        await saveRawShots();
+      } else {
+        runProcessing();
+      }
     } catch (error) {
       cancelled = true;
       busy = null;
@@ -1234,8 +1252,9 @@ export function mount(root, ctx) {
         title: '截图数量不足',
         actions: [
           button({ label: '重新导出', size: 'sm', variant: 'primary', onClick: resetExport }),
+          shots.length ? button({ label: '保存原始截图', size: 'sm', onClick: () => saveRawShots() }) : null,
           button({ label: '返回导出设置', size: 'sm', onClick: () => { setupError = ''; tab = 'export'; renderExport(); } }),
-        ],
+        ].filter(Boolean),
       });
       return;
     }
@@ -1546,20 +1565,43 @@ export function mount(root, ctx) {
 
   async function saveRawShots() {
     try {
-      const previews = shots.map((shot, index) => ({ src: shotUrl(sid, shot.id), label: pad3(index + 1) + ' 页' }));
-      const response = await api('export.raw_shots', {
-        sid,
-        dir: (settings().output_dir || '').trim() || undefined,
-        noOpen: E2E_MODE,
-        zip: Boolean(exportOpts.zip),
-        meta: {
-          contact: exportOpts.contact || '',
-          method: '手机截图（原始截图）',
-          range: '从最新消息到更早记录',
-          folderName: buildFolderName(),
-          stats: { shots: shots.length },
-        },
-      });
+      const previews = shots.map((shot, index) => ({
+        src: (E2E_MODE && shot.dataUrl) || shotUrl(sid, shot.id),
+        label: pad3(index + 1) + ' 页',
+      }));
+      const useE2E = E2E_MODE && (!sid || sid === E2E_SHOT_SID);
+      let response;
+      if (useE2E) {
+        /* e2e 旁路：截图只存在于页面内（没有后端会话），直接走一次性保存接口。 */
+        const oldestFirst = shots.slice().reverse();
+        response = await api('export.save', {
+          dir: (settings().output_dir || '').trim() || undefined,
+          noOpen: E2E_MODE,
+          zip: Boolean(exportOpts.zip),
+          files: oldestFirst.map((shot, index) => ({ name: pad3(index + 1) + '.png', data: shot.dataUrl })),
+          meta: {
+            contact: exportOpts.contact || '',
+            method: '手机截图（原始截图）',
+            range: '从最新消息到更早记录',
+            folderName: buildFolderName(),
+            stats: { shots: shots.length },
+          },
+        });
+      } else {
+        response = await api('export.raw_shots', {
+          sid,
+          dir: (settings().output_dir || '').trim() || undefined,
+          noOpen: E2E_MODE,
+          zip: Boolean(exportOpts.zip),
+          meta: {
+            contact: exportOpts.contact || '',
+            method: '手机截图（原始截图）',
+            range: '从最新消息到更早记录',
+            folderName: buildFolderName(),
+            stats: { shots: shots.length },
+          },
+        });
+      }
       if (!response || response.ok === false) {
         if (response && response.canceled) toast('已取消保存', 'info');
         return;
@@ -1648,8 +1690,8 @@ export function mount(root, ctx) {
     }
     const isRaw = result.mode === 'raw';
     const statGrid = h('div', { class: 'stat-grid' },
-      statTile({ label: '输出页数', value: String(result.pageCount), unit: '页' }),
-      statTile({ label: '拼接高度', value: result.masterH ? formatPx(result.masterH) : (isRaw ? '原始截图' : '—') }),
+      statTile({ label: isRaw ? '截图张数' : '输出页数', value: String(result.pageCount), unit: isRaw ? '张' : '页' }),
+      statTile({ label: '拼接高度', value: isRaw ? '未拼接' : (result.masterH ? formatPx(result.masterH) : '—') }),
       statTile({ label: '实测重叠', value: result.overlap !== null ? (result.overlap * 100).toFixed(0) + '%' : '—' }),
       statTile({ label: '截图耗时', value: formatMs(result.elapsed), sub: `${shots.length} 屏` }));
 
@@ -1670,18 +1712,21 @@ export function mount(root, ctx) {
     });
     openBtn.setAttribute('data-testid', 'export-open');
     const againBtn = button({ label: '重新导出', icon: 'refresh', variant: 'ghost', onClick: resetExport });
+    const actionButtons = saved ? [saveBtn, againBtn] : [saveBtn, openBtn, againBtn];
 
     const header = h('div', { class: 'result-head' },
       h('div', { class: 'result-icon' }, icon('checkCircle', 34)),
       h('div', { class: 'result-text' },
-        h('h2', { class: 'result-title' }, '导出完成'),
-        h('p', { class: 'result-sub' }, `共生成 ${result.pageCount} 页截图`
+        h('h2', { class: 'result-title' }, isRaw ? '原始截图已保存' : '导出完成'),
+        h('p', { class: 'result-sub' }, (isRaw
+          ? `共 ${result.pageCount} 张原始截图，未裁剪、未拼接`
+          : `共生成 ${result.pageCount} 页截图`)
           + (exportOpts.contact ? `，导出对象：${exportOpts.contact}` : '')
           + (saved && saved.dir ? '，已自动保存到电脑。' : ''))));
 
     const metaRows = result.stopReason
       ? banner({ kind: 'info', title: '提前结束', message: result.stopReason })
-      : (isRaw ? banner({ kind: 'warn', title: '当前是原始截图', message: '分析引擎未就绪，保存的是未经裁剪和去重的原始截图。' }) : null);
+      : (isRaw ? banner({ kind: 'warn', title: '当前是原始截图', message: '保存的是每一屏未经裁剪、未拼接的原始截图；拼接失败或用「只保存原始截图」时可用它兜底备份。' }) : null);
 
     const savedRow = saved && saved.dir
       ? h('div', { class: 'result-saved' },
@@ -1694,8 +1739,10 @@ export function mount(root, ctx) {
       metaRows,
       statGrid,
       savedRow,
-      h('div', { class: 'result-actions' }, saveBtn, openBtn, againBtn),
-      h('p', { class: 'result-hint' }, '截图在生成时已自动保存到电脑，按聊天时间从旧到新编号。'));
+      h('div', { class: 'result-actions' }, ...actionButtons),
+      h('p', { class: 'result-hint' }, isRaw
+        ? '原始截图已按聊天时间从旧到新编号保存在电脑上，可随时再导入其他工具处理。'
+        : '截图在生成时已自动保存到电脑，按聊天时间从旧到新编号。'));
 
     const thumbsCard = sectionCard({
       title: '页面预览',
@@ -1710,10 +1757,14 @@ export function mount(root, ctx) {
   function renderResultError(options = {}) {
     busy = null;
     const title = options.title || '拼接失败';
+    const rawBtn = shots.length
+      ? button({ label: '保存原始截图', size: 'sm', onClick: () => saveRawShots() })
+      : null;
     const actions = options.actions || [
       button({ label: '重试拼接', size: 'sm', variant: 'primary', onClick: () => { setupError = ''; runProcessing(); } }),
+      rawBtn,
       button({ label: '返回导出设置', size: 'sm', onClick: () => { setupError = ''; tab = 'export'; renderExport(); } }),
-    ];
+    ].filter(Boolean);
     const card = h('section', { class: 'card section error-card' },
       banner({
         kind: 'danger',
