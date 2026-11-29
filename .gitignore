@@ -61,3 +61,5 @@ record-toolbox/build/
 # ---- 1.0.12 便携目录（数据/导出默认放安装目录）----
 record-toolbox/数据/
 record-toolbox/导出/
+.build-*.log
+.build-*.err

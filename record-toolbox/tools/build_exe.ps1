@@ -17,6 +17,8 @@ $args = @(
   "--noconfirm", "--clean",
   "--windowed", "--onedir",
   "--name", "笔录工具箱",
+  "--version-file", "assets\version_info.txt",
+  "--noupx",
   "--icon", "assets\icon.ico",
   "--add-data", "web;web",
   "--add-data", "assets;assets",
