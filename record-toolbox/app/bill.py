@@ -791,6 +791,12 @@ def _output_dir(payload):
     configured = (settings.load().get("output_dir") or "").strip()
     if configured and os.path.isdir(configured):
         return configured
+    default_dir = paths.default_export_dir()
+    if default_dir and os.path.isdir(default_dir):
+        return default_dir
+    default_dir = paths.default_export_dir()
+    if default_dir and os.path.isdir(default_dir):
+        return default_dir
     fallback = os.path.join(paths.data_dir(), "exports")
     os.makedirs(fallback, exist_ok=True)
     return fallback
@@ -948,7 +954,6 @@ def export(payload):
                 })
     if not files:
         raise BillError("没有可导出的明细。")
-    settings.save({"output_dir": out_dir})
     opened = False
     if not payload.get("noOpen"):
         opened = paths.open_in_explorer(out_dir)

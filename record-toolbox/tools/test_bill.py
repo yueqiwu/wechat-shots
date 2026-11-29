@@ -21,6 +21,10 @@ from urllib.parse import quote
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+# 测试隔离：数据/安装目录指向临时目录，避免污染真实用户数据
+os.environ.setdefault("RTB_DATA_DIR", os.path.join(tempfile.mkdtemp(prefix="rtb-test-data-"), "data"))
+os.environ.setdefault("RTB_INSTALL_DIR", os.path.join(tempfile.mkdtemp(prefix="rtb-test-install-"), "install"))
+
 from app import bill, server  # noqa: E402
 from app import api  # noqa: E402
 

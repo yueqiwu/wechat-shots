@@ -250,14 +250,9 @@ def save_export(payload: dict, as_zip: bool) -> dict:
     page_files = _decode_pages(payload.get("files") or [])
     target_root = payload.get("dir") or ""
     if not target_root or not os.path.isdir(target_root):
-        # 设置里已配置输出目录时直接用它（不再弹窗）；否则才让用户选一次
-        default_dir = (settings.load().get("output_dir") or "").strip()
-        if default_dir and os.path.isdir(default_dir):
-            target_root = default_dir
-        else:
-            target_root = _pick_folder_dialog("选择保存文件夹")
-        if not target_root:
-            return {"ok": False, "canceled": True, "message": "已取消保存"}
+        target_root = _resolve_output_root({})
+    if not target_root:
+        return {"ok": False, "canceled": True, "message": "已取消保存"}
     folder_name = _sanitize_name(
         meta.get("folderName") or f"{meta.get('contact') or '聊天记录'}_{time.strftime('%Y%m%d_%H%M%S')}"
     )
@@ -294,7 +289,6 @@ def save_export(payload: dict, as_zip: bool) -> dict:
             zf.write(os.path.join(out_dir, "export.json"), "export.json")
             zf.write(os.path.join(out_dir, "说明.txt"), "说明.txt")
 
-    settings.save({"output_dir": target_root})
     try:
         if payload.get("noOpen"):
             pass  # 自动化测试不弹资源管理器
@@ -326,14 +320,15 @@ _EXPORT_MAX_SESSIONS = 8
 
 
 def _resolve_output_root(payload: dict) -> str:
-    """优先用请求里的 dir；否则用设置里的输出目录；都没有时弹一次文件夹选择框。"""
+    """优先用请求里的 dir；其次设置里的输出目录；都没有时用安装目录下的「导出」。"""
     root = (payload.get("dir") or "").strip()
     if root and os.path.isdir(root):
         return root
-    default_dir = (settings.load().get("output_dir") or "").strip()
-    if default_dir and os.path.isdir(default_dir):
-        return default_dir
-    return _pick_folder_dialog("选择保存文件夹") or ""
+    configured = (settings.load().get("output_dir") or "").strip()
+    if configured and os.path.isdir(configured):
+        return configured
+    default_dir = paths.default_export_dir()
+    return default_dir if os.path.isdir(default_dir) else ""
 
 
 def _unique_out_dir(root: str, folder_name: str) -> str:
@@ -398,7 +393,6 @@ def export_begin(payload: dict) -> dict:
             "noOpen": bool(payload.get("noOpen")),
             "createdAt": time.time(),
         }
-    settings.save({"output_dir": target_root})
     log.info("流式导出开始 %s -> %s", export_id, out_dir)
     return {"ok": True, "exportId": export_id, "dir": out_dir, "folderName": os.path.basename(out_dir)}
 
@@ -505,7 +499,6 @@ def export_raw_shots(payload: dict) -> dict:
     zip_path = ""
     if payload.get("zip"):
         zip_path = _zip_export_dir(out_dir, target_root, folder_name)
-    settings.save({"output_dir": target_root})
     if not payload.get("noOpen"):
         if zip_path:
             paths.open_in_explorer(os.path.dirname(zip_path), select=zip_path)
@@ -656,6 +649,8 @@ def dispatch(action: str, payload: dict) -> dict:
                 "version": paths.VERSION,
                 "frozen": paths.is_frozen(),
                 "dataDir": paths.data_dir(),
+                "installDir": paths.install_root(),
+                "defaultExportDir": paths.default_export_dir(),
                 "platform": sys.platform,
             },
             "settings": cfg,
@@ -670,7 +665,6 @@ def dispatch(action: str, payload: dict) -> dict:
         size = os.path.getsize(path)
         session = create_session("video")
         session.video = {"path": path, "name": os.path.basename(path), "size": size}
-        settings.save({"output_dir": settings.load().get("output_dir", "")})
         return {
             "ok": True,
             "sid": session.sid,

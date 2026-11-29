@@ -145,13 +145,13 @@ export function mount(root, ctx) {
     const outputPath = ctx.state.settings.output_dir || '';
     const outputCard = sectionCard({
       title: '导出位置',
-      desc: '导出完成后自动打开该文件夹；留空时每次保存都会询问。',
+      desc: '导出完成后自动打开该文件夹；留空时保存到默认位置（安装文件夹下的「导出」）。',
       icon: 'folder',
       children: [
         h('div', { class: 'output-path-row' },
           h('span', { class: 'output-path' + (outputPath ? '' : ' is-empty'), title: outputPath },
             icon('folder', 15),
-            h('span', {}, outputPath || '每次保存时询问')),
+            h('span', {}, outputPath || '默认（安装文件夹下的「导出」）')),
           h('div', { class: 'output-actions' },
             button({
               label: '选择文件夹',
@@ -169,12 +169,12 @@ export function mount(root, ctx) {
             }),
             outputPath
               ? button({
-                label: '清除',
+                label: '恢复默认',
                 variant: 'ghost',
                 size: 'sm',
                 onClick: async () => {
                   await ctx.saveSettings({ output_dir: '' });
-                  toast('已清除默认导出位置', 'success');
+                  toast('已恢复默认导出位置', 'success');
                   render();
                 },
               })
@@ -293,6 +293,15 @@ export function mount(root, ctx) {
           extra: h('span', { class: 'row-value' }, '打开'),
           onClick: async () => {
             try { await api('open_url', { url: 'https://github.com/yueqiwu/wechat-shots' }); } catch (error) { toast('打开链接失败', 'error'); }
+          },
+        }),
+        row({
+          icon: 'folder',
+          title: '默认导出位置',
+          desc: app.defaultExportDir || '',
+          extra: h('span', { class: 'row-value' }, '打开'),
+          onClick: async () => {
+            try { await api('open_folder', { path: app.defaultExportDir }); } catch (error) { toast('打开失败', 'error'); }
           },
         }),
         row({

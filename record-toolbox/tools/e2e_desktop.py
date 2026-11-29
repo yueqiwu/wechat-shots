@@ -471,10 +471,19 @@ def main() -> int:
     out_dir = os.path.join(ART, "output")
     os.makedirs(out_dir, exist_ok=True)
 
+    # 测试隔离：数据/安装目录指向 test-artifacts/runtime，避免污染真实用户数据
+    runtime_root = os.path.join(ART, "runtime")
+    child_env = dict(os.environ)
+    child_env["RTB_DATA_DIR"] = os.path.join(runtime_root, "data")
+    child_env["RTB_INSTALL_DIR"] = os.path.join(runtime_root, "install")
+    os.makedirs(child_env["RTB_DATA_DIR"], exist_ok=True)
+    os.makedirs(child_env["RTB_INSTALL_DIR"], exist_ok=True)
+
     log("启动本地服务…")
     srv = subprocess.Popen(
         [PY, os.path.join(ROOT, "run.py"), "--headless", "--print-port"],
         cwd=ROOT,
+        env=child_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

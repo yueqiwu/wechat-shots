@@ -244,3 +244,12 @@ export function shotUrl(sid, shotId)              // /media/shot/...
 - 不执行 `git commit/push`（lead 统一做）；不删除他人文件。
 - 后端接口如确需改动，先改 `docs/CONTRACTS.md` 并通知 lead 与 ui。
 - 时间预算：核心模块 30-40 分钟；先跑通主流程，再打磨细节。
+
+
+### 存储位置（1.0.12）
+
+- 安装目录：打包运行为 exe 所在目录；源码运行为工程根目录；可用 `RTB_INSTALL_DIR` 覆盖。
+- 数据目录 `paths.data_dir()`：默认 `安装目录/数据`（settings.json、logs、sessions、uploads、update、bill-templates 都在这里），安装目录不可写时回退 `%LOCALAPPDATA%\RecordToolbox`；可用 `RTB_DATA_DIR` 覆盖。
+- 默认导出目录 `paths.default_export_dir()`：默认 `安装目录/导出`；设置项 `output_dir` 非空且有效时优先使用；**导出后不再自动改写 `settings.output_dir`**。
+- 升级迁移：`paths.ensure_dirs()` 首次运行会把旧 `%LOCALAPPDATA%\RecordToolbox` 里的 settings.json（丢弃指向临时目录的 output_dir）与自定义模板复制过来。
+- `state.app` 额外包含 `installDir`、`defaultExportDir`（`dataDir` 原有）。

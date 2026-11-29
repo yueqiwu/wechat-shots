@@ -51,7 +51,7 @@
         <svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><g stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>
         <svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20.2 14.4A8.6 8.6 0 0 1 9.6 3.8 8.8 8.8 0 1 0 20.2 14.4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
       </button>
-      <a class="btn btn-small btn-primary" href="record-toolbox-1.0.11-win64.zip" data-win-download>下载 Windows 版</a>
+      <a class="btn btn-small btn-primary" href="record-toolbox-1.0.12-win64.zip" data-win-download>下载 Windows 版</a>
     </div>
   </div>
 </header>
@@ -63,7 +63,7 @@
       <div class="hero-copy">
         <div class="badge reveal" data-reveal>
           <span class="dot"></span>
-          <span><span data-win-version>1.0.11</span> · Windows 10 / 11</span>
+          <span><span data-win-version>1.0.12</span> · Windows 10 / 11</span>
         </div>
         <h1 class="reveal" data-reveal>
           把聊天记录，<br>
@@ -75,7 +75,7 @@
           还能把微信支付 / 支付宝交易明细整理成可直接提交的 Word 文档。全程本地处理，不上传任何聊天内容。
         </p>
         <div class="hero-cta reveal" data-reveal>
-          <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.11-win64.zip" data-win-download>
+          <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.12-win64.zip" data-win-download>
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3v11m0 0 4.2-4.2M12 14l-4.2-4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 16.5v2A2.5 2.5 0 0 0 7 21h10a2.5 2.5 0 0 0 2.5-2.5v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             下载 Windows 版<span class="btn-sub" data-win-size>约 23 MB</span>
           </a>
@@ -320,9 +320,9 @@
         <div class="dl-left">
           <p class="eyebrow" style="margin:0 0 8px">Windows 电脑版</p>
           <h2>下载笔录工具箱</h2>
-          <p>当前版本 <b data-win-version>1.0.11</b> · Windows 10 / 11 · <span data-win-size>约 23 MB</span> · 解压即用</p>
+          <p>当前版本 <b data-win-version>1.0.12</b> · Windows 10 / 11 · <span data-win-size>约 23 MB</span> · 解压即用</p>
           <div class="dl-buttons">
-            <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.11-win64.zip" data-win-download>
+            <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.12-win64.zip" data-win-download>
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3v11m0 0 4.2-4.2M12 14l-4.2-4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 16.5v2A2.5 2.5 0 0 0 7 21h10a2.5 2.5 0 0 0 2.5-2.5v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
               下载 Windows 版
             </a>
@@ -334,13 +334,14 @@
           <div class="version-card">
             <div class="vc-head">
               <span class="vc-badge">最新版本</span>
-              <span class="vc-ver" data-win-version>1.0.11</span>
+              <span class="vc-ver" data-win-version>1.0.12</span>
             </div>
             <ul class="vc-notes" id="vcNotes">
-              <li>手机截图导出恢复默认自动拼接成长图（相邻约 20%～30% 重叠）；需要直接存图时可在导出选项勾选「只保存每屏截图（不拼接）」</li>
-              <li>采集时自动把相邻截图的重叠控制在约 20%～30%（原来约 10%～25%），内容连续、重复更少</li>
-              <li>拼接失败或截图不足时，可直接点「保存已采集截图」把已采集内容保存下来</li>
-              <li>其余为 1.0.9 的原始截图去重修复、1.0.7 的超 2600 张分段拼接与 1.0.6 的交易明细 Word/TXT 等功能</li>
+              <li>数据与导出文件默认保存在安装文件夹内的「数据」「导出」子文件夹，不再写入 C 盘；导出位置可在设置里修改</li>
+              <li>修复「导出位置改了没用」：程序不再在每次导出后自动把实际目录写回设置（旧版曾被自动化测试写回临时目录）</li>
+              <li>升级后首次启动会自动迁移旧版设置与自定义交易明细模板；设置页可查看与打开数据目录</li>
+              <li>手机截图导出默认自动拼接成长图（相邻约 20%～30% 重叠），需要直接存图时可在导出选项勾选「只保存每屏截图（不拼接）」</li>
+              <li>完整保留 1.0.9 原始截图去重修复、1.0.7 超 2600 张分段拼接、1.0.6 交易明细 Word/TXT 等功能</li>
             </ul>
             <p class="vc-date">发布于 <span id="pubDate">2026-11-29</span></p>
           </div>
@@ -359,16 +360,17 @@
         <li>USB 调试 / 无线 ADB 自动滚屏截图，相邻约 20%～30% 重叠；默认自动拼接成长图，也可勾选「只保存每屏截图（不拼接）」，张数不设上限</li>
         <li>录屏可拖拽导入，自动抽帧、重建长图、切页导出 + ZIP</li>
         <li>交易明细：导入 PDF → 预览勾选 → 导出收入 / 支出两个 Word，支持自定义模板</li>
+        <li>数据与导出默认保存在安装文件夹（「数据」「导出」子文件夹），不占 C 盘；导出位置随时可改</li>
         <li>内置 adb 与 iOS 风格界面，解压即用，无需安装 Python；支持应用内自动更新</li>
       </ul>
       <div class="dl-buttons" style="justify-content:center">
-        <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.11-win64.zip" data-win-download>
+        <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.12-win64.zip" data-win-download>
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3v11m0 0 4.2-4.2M12 14l-4.2-4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 16.5v2A2.5 2.5 0 0 0 7 21h10a2.5 2.5 0 0 0 2.5-2.5v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           下载 Windows 版（<span data-win-size>约 23 MB</span>）
         </a>
         <a class="btn btn-ghost btn-lg" href="https://github.com/yueqiwu/wechat-shots/tree/main/record-toolbox">源码与说明</a>
       </div>
-      <p class="hero-sub" style="text-align:center;margin-top:14px">Windows 10 / 11 · 解压后双击「笔录工具箱.exe」即可运行，首次使用按界面引导开启 USB 调试<br>1.0.11 恢复默认自动拼接成长图并新增「只保存每屏截图（不拼接）」选项（相邻约 20%～30% 重叠）；另包含 1.0.9 的原始截图去重修复、1.0.7 的超 2600 张分段拼接等</p>
+      <p class="hero-sub" style="text-align:center;margin-top:14px">Windows 10 / 11 · 解压后双击「笔录工具箱.exe」即可运行，首次使用按界面引导开启 USB 调试<br>1.0.12 起数据与导出默认保存在安装文件夹（「数据」「导出」子文件夹，不占 C 盘），并修复导出位置被自动改写的问题；另包含 1.0.11 的默认自动拼接、1.0.9 的原始截图去重、1.0.7 的超 2600 张分段拼接等</p>
     </div>
   </section>
 
@@ -386,7 +388,7 @@
             <span class="il-no">1</span>
             <div>
               <h3>下载并解压</h3>
-              <p>下载 <code>record-toolbox-1.0.11-win64.zip</code>，解压到任意目录（路径尽量不要带特殊符号），双击目录里的「笔录工具箱.exe」。</p>
+              <p>下载 <code>record-toolbox-1.0.12-win64.zip</code>，解压到任意目录（路径尽量不要带特殊符号），双击目录里的「笔录工具箱.exe」。</p>
             </div>
           </li>
           <li>
@@ -487,7 +489,7 @@
     <div class="container narrow center reveal" data-reveal>
       <h2>一页看完一段对话</h2>
       <p>下载笔录工具箱，在电脑上把散落的截图整理成完整长图。</p>
-      <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.11-win64.zip" data-win-download>下载 Windows 版 · <span data-win-version>v1.0.11</span></a>
+      <a class="btn btn-primary btn-lg" href="record-toolbox-1.0.12-win64.zip" data-win-download>下载 Windows 版 · <span data-win-version>v1.0.12</span></a>
     </div>
   </section>
 </main>

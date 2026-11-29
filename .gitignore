@@ -29,7 +29,7 @@ screenshot-*.png
 *.zip
 .tmp/
 
-# ����֤�� / ��Ŀ¼��ͼ
+# 测试证据 / 根目录截图
 .tmp_e2e*/
 .tmp_e2e2*/
 wechat-shots-android/test-artifacts/
@@ -57,3 +57,7 @@ record-toolbox/*.spec
 record-toolbox/sessions/
 .spike/
 record-toolbox/build/
+
+# ---- 1.0.12 便携目录（数据/导出默认放安装目录）----
+record-toolbox/数据/
+record-toolbox/导出/
