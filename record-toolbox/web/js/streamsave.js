@@ -59,11 +59,14 @@ export class PageSaver {
     return res;
   }
 
-  async finish() {
+  async finish(options = {}) {
     if (!this.exportId) return null;
     const exportId = this.exportId;
     this.exportId = '';
-    return api('export.finish', { exportId });
+    const payload = { exportId };
+    if (options && options.reverse) payload.reverse = true;
+    if (options && options.meta) payload.meta = options.meta;
+    return api('export.finish', payload);
   }
 
   async abort(remove = true) {

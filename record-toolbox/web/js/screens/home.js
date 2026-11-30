@@ -52,7 +52,7 @@ export function mount(root, ctx) {
         tone: 'blue',
         iconName: 'smartphone',
         title: '手机截图导出',
-        desc: '连接手机自动滚屏截图，默认直接保存每屏截图（相邻保留约 20%～30% 重叠），也可以选择自动拼成长图；张数不设上限。',
+        desc: '连接手机自动滚屏截图，默认直接保存每屏截图（相邻保留约 15%～20% 重叠，只裁掉顶部状态栏），也可以选择自动拼成长图；张数不设上限。',
         tags: ['USB 调试', '无线调试', '直接存图'],
         badge: '推荐',
         testid: 'home-card-adb',

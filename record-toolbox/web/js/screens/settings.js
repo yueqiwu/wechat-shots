@@ -254,8 +254,8 @@ export function mount(root, ctx) {
         settingRow('视频补采轮数', '发现漏帧时会补采，轮数越多越不容易漏内容。', refineSeg),
         h('div', { class: 'settings-divider' }),
         switchRow({
-          label: '自动裁掉状态栏与输入框',
-          desc: '导出的截图只保留聊天内容区域。',
+          label: '自动裁掉手机状态栏',
+          desc: '只去掉顶部的时间/电量/信号栏，微信标题栏和输入框保留。',
           checked: ctx.state.settings.crop_status_input !== false,
           onChange: async (checked) => {
             try { await ctx.saveSettings({ crop_status_input: checked }); } catch (error) { /* 已提示 */ }

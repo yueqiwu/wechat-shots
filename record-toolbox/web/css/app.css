@@ -1402,6 +1402,8 @@ html[data-theme="dark"] .device-connected-text { color: #4cd964; }
   background: #000;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
 }
+/* 第一屏还没截到时隐藏 img，避免浏览器显示「裂开的图片」占位图标。 */
+.running-preview-img.is-empty { display: none; }
 .running-preview-hint { font-size: 11.5px; color: var(--text-3); }
 .running-tip {
   display: flex;

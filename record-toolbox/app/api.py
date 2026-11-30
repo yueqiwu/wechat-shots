@@ -419,9 +419,29 @@ def export_finish(payload: dict) -> dict:
     out_dir = sess["dir"]
     folder_name = sess["name"]
     pages = sess["files"]
+    if payload.get("reverse") and len(pages) > 1:
+        # 边采集边保存时页面是按「最新屏 -> 最旧屏」的顺序写入的；
+        # 这里反序重命名，让最终文件编号仍然是「001 = 最旧、最后 = 最新」。
+        ordered = sorted(pages, key=lambda name: int(os.path.splitext(name)[0]))
+        tmp_paths = []
+        for index, name in enumerate(ordered):
+            src = os.path.join(out_dir, name)
+            if not os.path.exists(src):
+                continue
+            tmp = os.path.join(out_dir, "__rev_%05d.png" % index)
+            os.replace(src, tmp)
+            tmp_paths.append(tmp)
+        for index, tmp in enumerate(tmp_paths):
+            final_name = "%03d.png" % (len(tmp_paths) - index)
+            os.replace(tmp, os.path.join(out_dir, final_name))
+        pages = ["%03d.png" % (len(tmp_paths) - index) for index in range(len(tmp_paths))]
     if not pages:
         shutil.rmtree(out_dir, ignore_errors=True)
         raise ValueError("没有可保存的截图")
+    if payload.get("meta") and isinstance(payload["meta"], dict):
+        merged_meta = dict(sess["meta"])
+        merged_meta.update(payload["meta"])
+        sess["meta"] = merged_meta
     _write_export_meta(out_dir, sess["meta"], len(pages))
     zip_path = ""
     if sess["zip"]:
@@ -553,10 +573,17 @@ def adb_action(action: str, payload: dict) -> dict:
             "shot": {k: shot[k] for k in ("id", "width", "height", "elapsedMs")},
         }
     if action == "swipe":
-        client.swipe(
-            int(payload["x1"]), int(payload["y1"]), int(payload["x2"]), int(payload["y2"]),
-            int(payload.get("duration") or 500),
-        )
+        if payload.get("mode") == "drag":
+            client.drag(
+                int(payload["x1"]), int(payload["y1"]), int(payload["x2"]), int(payload["y2"]),
+                steps=int(payload.get("steps") or 8),
+                hold_ms=int(payload.get("hold") or 350),
+            )
+        else:
+            client.swipe(
+                int(payload["x1"]), int(payload["y1"]), int(payload["x2"]), int(payload["y2"]),
+                int(payload.get("duration") or 500),
+            )
         return {"ok": True}
     if action == "tap":
         client.tap(int(payload["x"]), int(payload["y"]))
@@ -567,9 +594,13 @@ def adb_action(action: str, payload: dict) -> dict:
     if action == "wake":
         client.wake()
         return {"ok": True}
+    if action == "hide_keyboard":
+        return {"ok": True, "hidden": client.hide_keyboard()}
     if action == "stayoff":
         client.stop_stayon()
         return {"ok": True}
+    if action == "status_bar":
+        return {"ok": True, "heightPx": client.status_bar_height(), "serial": serial}
     if action == "wlan_ip":
         return {"ok": True, "ip": client.wlan_ip()}
     if action == "enable_tcpip":
@@ -788,6 +819,7 @@ def dispatch(action: str, payload: dict) -> dict:
     if action == "export.raw_shots":
         return export_raw_shots(payload)
     if action in ("devices", "info", "screencap", "swipe", "tap", "keyevent", "wake", "stayoff",
+                  "hide_keyboard", "status_bar",
                   "wlan_ip", "enable_tcpip", "connect", "disconnect", "pair", "mdns", "discover_wireless"):
         return adb_action(action, payload)
     if action == "log.write":

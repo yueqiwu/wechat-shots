@@ -17,6 +17,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(ROOT)
 DIST = os.path.join(PROJECT, "record-toolbox", "dist")
 FOLDER = "笔录工具箱"
+# 运行程序时在安装目录生成的用户数据，绝不能打进安装包
+EXCLUDE_TOP_DIRS = {"数据", "导出"}
 
 
 def main():
@@ -38,7 +40,12 @@ def main():
     count = 0
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for root, dirs, files in os.walk(source):
-            dirs.sort()
+            rel_root = os.path.relpath(root, source)
+            top = rel_root.split(os.sep)[0]
+            if top in EXCLUDE_TOP_DIRS:
+                dirs[:] = []
+                continue
+            dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_TOP_DIRS)
             for name in sorted(files):
                 path = os.path.join(root, name)
                 rel = os.path.relpath(path, source)

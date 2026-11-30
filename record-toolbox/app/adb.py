@@ -205,6 +205,23 @@ class Adb:
         except AdbError:
             return 420
 
+    def status_bar_height(self, serial: str | None = None) -> int:
+        """读取系统状态栏高度（像素）。只读 dumpsys，不修改手机设置。"""
+        try:
+            out = self.text(["shell", "dumpsys", "window", "displays"], serial=serial, timeout=25)
+            match = re.search(r"type=statusBars frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]", out)
+            if match:
+                height = int(match.group(4)) - int(match.group(2))
+                if 0 < height < 400:
+                    return height
+        except AdbError:
+            pass
+        try:
+            _width, height = self.screen_size(serial=serial)
+            return max(24, int(round(height * 0.05)))
+        except AdbError:
+            return 0
+
     def android_version(self, serial: str | None = None) -> str:
         try:
             return self.text(["shell", "getprop", "ro.build.version.release"], serial=serial).strip()
@@ -276,11 +293,60 @@ class Adb:
             serial=serial,
         )
 
+    def drag(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        steps: int = 10,
+        hold_ms: int = 350,
+        serial: str | None = None,
+    ) -> None:
+        """用 motionevent 做「慢速拖动」，松手前停一下，避免 input swipe 的 fling 惯性。
+
+        真机上 `input swipe` 会按松手速度继续滑行，实测滑动 1823px 时页面实际移动
+        2463px，导致相邻截图没有重叠甚至漏内容；motionevent 逐步移动并在最后停顿，
+        松手速度接近 0，页面位移基本等于手指位移。
+        """
+        x = int(x1)
+        start_y = int(y1)
+        end_y = int(y2)
+        total_steps = max(2, min(int(steps), 24))
+        commands = ["input motionevent DOWN %d %d" % (x, start_y)]
+        for index in range(1, total_steps + 1):
+            step_y = int(start_y + (end_y - start_y) * index / total_steps)
+            commands.append("input motionevent MOVE %d %d" % (x, step_y))
+            commands.append("sleep 0.12")
+        if hold_ms > 0:
+            commands.append("input motionevent MOVE %d %d" % (x, end_y))
+            commands.append("sleep %.2f" % (max(0, int(hold_ms)) / 1000.0))
+        commands.append("input motionevent UP %d %d" % (x, end_y))
+        self.run(["shell", "; ".join(commands)], timeout=40, serial=serial)
+
     def tap(self, x: int, y: int, serial: str | None = None) -> None:
         self.run(["shell", "input", "tap", str(int(x)), str(int(y))], timeout=20, serial=serial)
 
     def keyevent(self, code: int | str, serial: str | None = None) -> None:
         self.run(["shell", "input", "keyevent", str(code)], timeout=20, serial=serial)
+
+    def hide_keyboard(self, serial: str | None = None) -> bool:
+        """若输入法当前正在显示，则按一次返回键收起，返回是否执行过。
+
+        开始截图前调用：微信输入框处于聚焦状态时截图会截到键盘，
+        且首屏的「键盘弹出/收起」会让页面高度变化、影响重叠计算。
+        """
+        try:
+            output = self.text(["shell", "dumpsys", "input_method"], timeout=10, serial=serial)
+        except AdbError:
+            return False
+        if "mInputShown=true" not in output:
+            return False
+        try:
+            self.keyevent(4, serial=serial)
+            return True
+        except AdbError:
+            return False
 
     def wake(self, serial: str | None = None) -> None:
         """点亮屏幕、尝试收掉锁屏界面，并在截图期间保持常亮。
@@ -293,11 +359,12 @@ class Adb:
             self.run(["shell", "svc", "power", "stayon", "true"], timeout=10, serial=serial)
         except AdbError:
             pass
-        for key in ("224", "82"):
-            try:
-                self.run(["shell", "input", "keyevent", key], timeout=10, serial=serial)
-            except AdbError:
-                pass
+        # 只发 WAKEUP(224)：MENU(82) 在部分机型/前台应用会触发菜单或输入法相关行为，
+        # 曾导致开始导出时微信输入框被聚焦、键盘弹出，第一屏截到键盘。
+        try:
+            self.run(["shell", "input", "keyevent", "224"], timeout=10, serial=serial)
+        except AdbError:
+            pass
         try:
             self.run(["shell", "wm", "dismiss-keyguard"], timeout=10, serial=serial)
         except AdbError:

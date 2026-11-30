@@ -23,8 +23,9 @@ const CHAT_BOTTOM_RATIO = 0.10; // 预估输入框高度（仅用于粗略统计
    起点落进标题栏（不可滚动区域）时整段滑动会被系统忽略、页面纹丝不动。 */
 const SWIPE_START_RATIO = 0.14;    // 手势起点（状态栏 + 标题栏以下）
 const SWIPE_BOTTOM_RATIO = 0.12;   // 手势终点距屏幕底部的安全距离（输入框区域）
-const SWIPE_STEP_RATIO = 0.72;     // 单次滑动覆盖聊天区高度的初始比例（约 28% 重叠，之后按实测自动调整）
-const TARGET_OVERLAP_RATIO = 0.25; // 自适应目标：相邻截图保留约 25% 重叠（20%～30% 区间）
+const SWIPE_STEP_RATIO = 0.86;     // 单次滑动覆盖聊天区高度的初始比例（约 14% 重叠，之后按实测自动调整）
+const TARGET_OVERLAP_RATIO = 0.18; // 默认直存：相邻截图保留约 18% 重叠（15%～20%），尽量少重复又不漏内容
+const STITCH_TARGET_OVERLAP_RATIO = 0.25; // 自动拼接时：保留约 25% 重叠，保证像素对齐
 const MIN_TRAVEL_RATIO = 0.35;     // 自适应滑动比例下限
 const MAX_TRAVEL_RATIO = 0.9;      // 自适应滑动比例上限
 const MIN_SCROLL_NATIVE_RATIO = 0.05; // 位移小于聊天区高度的 5% 视为「没有滚动」
@@ -221,20 +222,29 @@ function compareSignatures(prev, current) {
   const same = meanDiff < 1.6 && bigCount / span < 0.02;
 
   // 估计位移：手指向下滑后，旧内容整体下移 d 行 → prev[y] ≈ current[y + d]。
-  // 位移越大，能参与比较的行越少：要求最少 8 行、扫描到 0.92h，否则大位移会被当成 0，
-  // 自适应滑动距离就会越调越离谱。
+  // 位移接近整页时，真正重叠的只剩顶部一小段，而聊天背景是纯色、空白行在任意位移下
+  // 都能「对上」，旧的逐行平均会把 0% 重叠误判成 10%+。这里按行活跃度（与背景色的差）
+  // 加权匹配：纯色背景行不参与打分，只对齐有内容（文字/图片）的行。
   let bestShift = 0;
   let bestScore = Infinity;
-  const maxShift = Math.floor(prev.height * 0.92);
+  const maxShift = Math.floor(prev.height * 0.95);
+  const sortedRows = Array.from(prev.rows).sort((a, b) => a - b);
+  const background = sortedRows[Math.floor(sortedRows.length / 2)] || 0;
+  const weights = new Float32Array(prev.height);
+  for (let y = start; y < end; y += 1) {
+    weights[y] = Math.abs(prev.rows[y] - background);
+  }
   for (let shift = 0; shift <= maxShift; shift += 1) {
-    let score = 0;
-    let count = 0;
-    for (let y = start; y + shift < end; y += 2) {
-      score += Math.abs(prev.rows[y] - current.rows[y + shift]);
-      count += 1;
+    let weighted = 0;
+    let weightSum = 0;
+    for (let y = start; y + shift < end; y += 1) {
+      const weight = weights[y];
+      if (weight < 0.6) continue;
+      weighted += weight * Math.abs(prev.rows[y] - current.rows[y + shift]);
+      weightSum += weight;
     }
-    if (count < 8) continue;
-    const averageScore = score / count;
+    if (weightSum < 2.4) continue;
+    const averageScore = weighted / weightSum;
     if (averageScore < bestScore) {
       bestScore = averageScore;
       bestShift = shift;
@@ -843,7 +853,7 @@ export function mount(root, ctx) {
     });
     const stitchSwitch = switchRow({
       label: '自动拼接成长图（高级）',
-      desc: '默认直接保存每屏截图（相邻约 20%～30% 重叠，可裁掉状态栏与输入框）；打开后会把多屏拼成一张连续长图（会记住这个选择）。',
+      desc: '默认直接保存每屏截图（相邻约 15%～20% 重叠，只裁掉手机顶部状态栏）；打开后会把多屏拼成一张连续长图（会记住这个选择）。',
       checked: exportOpts.stitch,
       onChange: (checked) => {
         exportOpts.stitch = checked;
@@ -852,7 +862,7 @@ export function mount(root, ctx) {
       },
     });
     const cropSwitch = switchRow({
-      label: '自动裁掉状态栏与输入框',
+      label: '自动裁掉手机状态栏',
       desc: '可在「设置」中修改，默认开启。',
       checked: settings().crop_status_input !== false,
       disabled: true,
@@ -860,7 +870,7 @@ export function mount(root, ctx) {
 
     const optionsCard = sectionCard({
       title: '导出选项',
-      desc: '默认直接保存每屏截图，相邻截图保留约 20%～30% 重叠；需要连续长图时可打开「自动拼接成长图」。',
+      desc: '默认直接保存每屏截图，相邻截图保留约 15%～20% 重叠；需要连续长图时可打开「自动拼接成长图」。',
       icon: 'scan',
       children: [
         notes.length ? h('div', { class: 'export-notes' }, ...notes) : null,
@@ -990,6 +1000,8 @@ async function imageIsNearlyBlack(url, threshold = 6) {
     const e2eForceStitch = E2E_MODE && window.__RT_STITCH === true;
     /* 默认直接保存每屏截图；打开「自动拼接成长图」或 E2E stitch 标记时拼接。 */
     const stitchRun = !e2eForceRaw && (e2eForceStitch || Boolean(exportOpts.stitch));
+    /* 默认直存尽量少重复（约 18% 重叠）；拼接连图需要更大重叠保证对齐（约 25%）。 */
+    const targetOverlap = stitchRun ? STITCH_TARGET_OVERLAP_RATIO : TARGET_OVERLAP_RATIO;
     const device = getActiveDevice();
     if (!device && !e2eUrls) {
       toast('请先连接手机', 'error');
@@ -1005,7 +1017,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
     result = null;
     saved = null;
     sid = previewSid || sid;
-    capture = { overlaps: [], startedAt: Date.now(), stopReason: '', chatHeight: 0, lastOverlap: null };
+    capture = { overlaps: [], startedAt: Date.now(), stopReason: '', chatHeight: 0, lastOverlap: null, statusBarPx: 0, frameHeight: 0 };
     setupError = '';
     previewTried = true;
     let wakeSerial = '';
@@ -1041,6 +1053,11 @@ async function imageIsNearlyBlack(url, threshold = 6) {
       let serial = device.serial;
       wakeSerial = serial;
       try { await api('wake', { serial }, { silent: true }); } catch (error) { /* 忽略 */ }
+      /* 微信输入框若处于聚焦状态，键盘会弹出来被截进第一屏；开始截图前先检查并收起。 */
+      try {
+        const hidden = await api('hide_keyboard', { serial }, { silent: true });
+        if (hidden && hidden.hidden) appendRunLog('检测到输入法正在显示，已先按返回键收起键盘。');
+      } catch (error) { /* 忽略：部分机型 dumpsys 不可用 */ }
       /* 刚点亮屏幕时，系统可能还来不及合成画面，先等一小会儿再截第一屏。 */
       await sleep(500);
       const adoptSerial = (response) => {
@@ -1061,16 +1078,37 @@ async function imageIsNearlyBlack(url, threshold = 6) {
       const chatBottom = Math.round(height * SWIPE_BOTTOM_RATIO);
       const chatHeight = Math.max(200, height - chatTop - chatBottom);
       capture.chatHeight = chatHeight;
+      capture.frameHeight = height;
+      /* 直存只裁掉系统状态栏（时间/电量/信号），微信标题栏与底部输入框保留。 */
+      if (!stitchRun && settings().crop_status_input !== false) {
+        try {
+          const statusBar = await api('status_bar', { serial }, { silent: true });
+          capture.statusBarPx = Math.max(0, Math.round(Number(statusBar && statusBar.heightPx) || 0));
+          if (capture.statusBarPx > 0) {
+            appendRunLog(`已读取手机状态栏高度 ${capture.statusBarPx}px，直存时只裁掉这一条。`);
+          }
+        } catch (error) {
+          capture.statusBarPx = 0;
+        }
+      }
       const x = Math.round(width / 2);
       const chatNative = chatHeight;
-      let travelRatio = SWIPE_STEP_RATIO;
+      /* 直存时「一页」是裁剪后的内容区；裁剪还没检测出来之前先用估算高度。 */
+      const estimatedPageNative = Math.round(height * (1 - CHAT_TOP_RATIO - CHAT_BOTTOM_RATIO));
+      const pageNative = () => {
+        const frameH = Number(capture.frameHeight) || height;
+        const statusBarPx = Number(capture.statusBarPx) || 0;
+        if (frameH - statusBarPx > 200) return Math.round(frameH - statusBarPx);
+        return estimatedPageNative;
+      };
+      let travelRatio = Math.min(MAX_TRAVEL_RATIO, Math.max(MIN_TRAVEL_RATIO, 1 - targetOverlap));
       const swipeSpan = () => Math.max(120, Math.round(chatHeight * travelRatio));
       const y1 = chatTop;
       /* 第一次重试换更靠下的起点：有些机型标题栏/搜索栏比预估更高。 */
       const retryY1 = Math.round(height * SWIPE_RETRY_START_RATIO);
       updateRunningPhase(`开始截图 · 手机分辨率 ${width} × ${height}`);
       appendRunLog(
-        `开始截图：先按聊天区的 ${Math.round(travelRatio * 100)}% 向下滑动，目标重叠约 ${Math.round(TARGET_OVERLAP_RATIO * 100)}%；` +
+        `开始截图：先按聊天区的 ${Math.round(travelRatio * 100)}% 向下滑动，目标重叠约 ${Math.round(targetOverlap * 100)}%；` +
           '之后会根据上一屏的实际位移自动调快/调慢滑动距离。',
       );
 
@@ -1091,12 +1129,17 @@ async function imageIsNearlyBlack(url, threshold = 6) {
         }
         appendRunLog('第一屏画面是全黑的（手机可能刚息屏或停在锁屏），正在点亮屏幕后重试…');
         await api('wake', { serial }, { silent: true }).catch(() => {});
+        await api('hide_keyboard', { serial }, { silent: true }).catch(() => {});
         await sleep(700 + attempt * 300);
       }
       if (!first) {
         throw new Error('手机屏幕似乎没有点亮或仍处于锁屏状态，请先点亮并解锁手机，再重新开始导出。');
       }
       shots.push(first.shot);
+      if (!stitchRun) {
+        rawStreamStart();
+        await rawStreamFeed(first.shot);
+      }
       let previous = await frameSignature(sid, first.shot);
       capture.lastShot = first.shot;
       updateRunningUI();
@@ -1118,6 +1161,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
           const endY = Math.min(height - chatBottom, startY + span);
           await api('swipe', {
             serial,
+
             x1: x,
             y1: startY,
             x2: x,
@@ -1132,20 +1176,6 @@ async function imageIsNearlyBlack(url, threshold = 6) {
           shot = response.shot;
           signature = await frameSignature(sid, shot);
           if (cancelled) break;
-          /* 真机惯性大：截图可能截在动画中间。400ms 后再截一次比对，
-             若画面还在变，说明上一张没停稳，改用后一张。 */
-          await sleep(400);
-          const still = await api('screencap', { serial, sid, kind: 'adb' }, { silent: true });
-          if (cancelled) break;
-          adoptSerial(still);
-          const stillSig = await frameSignature(sid, still.shot);
-          if (cancelled) break;
-          const drift = compareSignatures(signature, stillSig);
-          if (drift.meanDiff > 0.8 || drift.shiftNative > 12) {
-            shot = still.shot;
-            signature = stillSig;
-            appendRunLog('页面还在滑动，已多等一会儿再截图。');
-          }
           const candidate = compareSignatures(previous, signature);
           const movedEnough = !sameScreen(previous, signature) && candidate.shiftNative >= chatNative * MIN_SCROLL_NATIVE_RATIO;
           if (movedEnough) {
@@ -1168,6 +1198,8 @@ async function imageIsNearlyBlack(url, threshold = 6) {
         }
 
         const compared = testScrolled || compareSignatures(previous, signature);
+        const pageSize = pageNative();
+        const pageOverlap = Math.max(0, Math.min(1, 1 - compared.shiftNative / pageSize));
         /* 位移太小说明这一屏没有新内容（重复截图），不要送进拼接分析。 */
         const minMove = chatNative * 0.04;
         if (compared.shiftNative < minMove) {
@@ -1183,28 +1215,31 @@ async function imageIsNearlyBlack(url, threshold = 6) {
           continue;
         }
         shots.push(shot);
+        if (!stitchRun) {
+          await rawStreamFeed(shot);
+        }
         capture.lastShot = shot;
         previous = signature;
         if (compared.overlap !== null) {
-          capture.overlaps.push(compared.overlap);
-          capture.lastOverlap = compared.overlap;
+          capture.overlaps.push(pageOverlap);
+          capture.lastOverlap = pageOverlap;
         }
         stagnant = 0;
 
-        /* 自适应步长：按上一屏实测位移把「手指滑动距离」拉向目标重叠。 */
-        const targetStep = chatNative * (1 - TARGET_OVERLAP_RATIO);
+        /* 只调整下一次滑动的幅度，绝不反向滑动：采集始终朝一个方向，速度稳定。 */
+        const targetStep = pageSize * (1 - targetOverlap);
         const measured = Math.max(1, compared.shiftNative);
         const nextRatio = Math.min(
           MAX_TRAVEL_RATIO,
           Math.max(MIN_TRAVEL_RATIO, travelRatio * (targetStep / measured)),
         );
-        if (Math.abs(nextRatio - travelRatio) > 0.04) {
+        if (Math.abs(nextRatio - travelRatio) > 0.06) {
           appendRunLog(
-            `实测位移约 ${Math.round(measured)} px（重叠约 ${(compared.overlap * 100).toFixed(0)}%），` +
-              `滑动距离自动调整为聊天区的 ${Math.round(nextRatio * 100)}%。`,
+            `实测位移约 ${Math.round(measured)} px（重叠约 ${(pageOverlap * 100).toFixed(0)}%），` +
+              `下次滑动距离调整为聊天区的 ${Math.round(nextRatio * 100)}%。`,
           );
+          travelRatio = nextRatio;
         }
-        travelRatio = nextRatio;
         if (exportOpts.stopMode === 'auto' && stagnant >= 3) {
           capture.stopReason = '连续多屏没有出现新内容，已自动停止';
           appendRunLog('多屏没有新内容，自动停止。');
@@ -1214,13 +1249,13 @@ async function imageIsNearlyBlack(url, threshold = 6) {
           capture.stopReason = '连续多屏没有出现新内容，已自动停止';
           break;
         }
-        appendRunLog(`第 ${shots.length} 屏 · 耗时 ${formatMs(shot.elapsedMs)}` + (compared.overlap !== null ? ` · 重叠约 ${(compared.overlap * 100).toFixed(0)}%` : ''));
+        appendRunLog(`第 ${shots.length} 屏 · 耗时 ${formatMs(shot.elapsedMs)}` + (compared.overlap !== null ? ` · 重叠约 ${(pageOverlap * 100).toFixed(0)}%` : ''));
         updateRunningUI();
       }
       capture.elapsed = Date.now() - capture.startedAt;
       if (!stitchRun) {
-        appendRunLog('采集完成，按设置直接保存每屏截图（不做拼接）。');
-        await saveRawShots();
+        appendRunLog(`采集完成，正在保存最后几张（已边采集边保存 ${rawStream.savedCount} 张）。`);
+        await rawStreamFinish();
       } else {
         runProcessing();
       }
@@ -1228,6 +1263,12 @@ async function imageIsNearlyBlack(url, threshold = 6) {
     } catch (error) {
       if (wakeSerial) api('stayoff', { serial: wakeSerial }, { silent: true }).catch(() => {});
       cancelled = true;
+      if (rawStream.saver) {
+        await rawStream.saver.abort(true).catch(() => {});
+        rawStream.saver = null;
+        activeSaver = null;
+      }
+      rawStream.active = false;
       busy = null;
       ctx.clearLeaveGuard && ctx.clearLeaveGuard();
       setupError = (error && error.message) || String(error);
@@ -1243,7 +1284,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
     progress.el.setAttribute('data-testid', 'export-progress');
     const stopBtn = button({ label: '停止', icon: 'stop', variant: 'danger', size: 'sm', onClick: requestStop });
     stopBtn.setAttribute('data-testid', 'export-stop');
-    const previewImg = h('img', { class: 'running-preview-img', alt: '最新截图' });
+    const previewImg = h('img', { class: 'running-preview-img is-empty', alt: '最新截图' });
     const logEl = h('div', { class: 'run-log', 'data-testid': 'export-log' });
     const statShots = statTile({ label: '已截取', value: '0', unit: '屏' });
     const statOverlap = statTile({ label: '实测重叠', value: '—' });
@@ -1309,6 +1350,9 @@ async function imageIsNearlyBlack(url, threshold = 6) {
     if (capture.lastShot && runningRefs.previewImg) {
       const src = capture.lastShot.dataUrl || shotUrl(sid, capture.lastShot.id);
       if (runningRefs.previewImg.getAttribute('src') !== src) runningRefs.previewImg.src = src;
+      if (runningRefs.previewImg.classList.contains('is-empty')) {
+        runningRefs.previewImg.classList.remove('is-empty');
+      }
     }
     publishDebug();
   }
@@ -1371,7 +1415,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
     if (shots.length < 3) {
       busy = null;
       ctx.clearLeaveGuard && ctx.clearLeaveGuard();
-      setupError = `这次只截到 ${shots.length} 屏就停止了（${capture.stopReason || '连续两屏内容几乎没有变化'}）。请确认微信聊天窗口可以正常上下滑动，并让相邻截图保留少量重叠（约 20%～30%）后再试。`;
+      setupError = `这次只截到 ${shots.length} 屏就停止了（${capture.stopReason || '连续两屏内容几乎没有变化'}）。请确认微信聊天窗口可以正常上下滑动，并让相邻截图保留少量重叠（约 10%～15%）后再试。`;
       if (typeof ctx.reportError === 'function') ctx.reportError('截图数量不足：' + setupError);
       publishDebug({ error: setupError });
       renderResultError({
@@ -1689,6 +1733,197 @@ async function imageIsNearlyBlack(url, threshold = 6) {
     return { topPx, botPx, source: 'detected' };
   }
 
+
+  /* ---------------- 每屏截图：边采集边保存 ---------------- */
+  /* 前 3 屏先缓冲：等有了多张截图才能可靠识别状态栏/标题栏/输入框的固定高度；
+     识别完成后，后续每截到一屏就立刻裁剪并落盘，不必等采集结束再一次性保存。 */
+  const rawStream = {
+    active: false,
+    unsupported: false,
+    saver: null,
+    crop: null,
+    buffered: [],
+    savedCount: 0,
+    startedAt: 0,
+    lastLogAt: 0,
+  };
+
+  function rawStreamReset() {
+    rawStream.active = false;
+    rawStream.unsupported = false;
+    rawStream.saver = null;
+    rawStream.crop = null;
+    rawStream.savedCount = 0;
+    rawStream.startedAt = 0;
+    rawStream.lastLogAt = 0;
+  }
+
+  function rawStreamStart() {
+    rawStreamReset();
+    rawStream.active = true;
+    rawStream.startedAt = Date.now();
+  }
+
+  function rawFallbackCrop(heightPx) {
+    const h = Math.max(200, Math.round(Number(heightPx) || 2400));
+    return {
+      topPx: Math.max(24, Math.round(h * 0.05)),
+      botPx: 0,
+      source: 'statusbar',
+    };
+  }
+
+  /* 只裁系统状态栏：topPx 为状态栏高度，botPx=0 表示保留到帧底（不裁标题栏/输入框）。 */
+  function normalizeRawCrop(crop, frameHeight) {
+    const h = Math.max(200, Math.round(Number(frameHeight) || 2400));
+    let topPx = Math.round(Number(crop && crop.topPx) || 0);
+    if (!(topPx > 0)) topPx = Math.round(h * 0.05);
+    topPx = Math.max(Math.round(h * 0.02), Math.min(topPx, Math.round(h * 0.12)));
+    return { ...(crop || {}), topPx, botPx: 0, source: (crop && crop.source) || 'statusbar' };
+  }
+
+  async function rawStreamEnsureSaver() {
+    if (rawStream.saver || rawStream.unsupported) return rawStream.saver;
+    const cropEnabled = settings().crop_status_input !== false;
+    const frameH = (shots[0] && shots[0].height) || capture.frameHeight || capture.chatHeight || 2400;
+    if (cropEnabled) {
+      const statusBarPx = Number(capture.statusBarPx) || 0;
+      rawStream.crop = normalizeRawCrop({ topPx: statusBarPx, source: 'statusbar' }, frameH);
+    } else {
+      rawStream.crop = null;
+    }
+    const saver = new PageSaver({
+      meta: {
+        contact: exportOpts.contact || '',
+        method: '手机截图（每屏截图）',
+        range: '从最新消息到更早记录',
+        folderName: buildFolderName(),
+        stats: {
+          shots: shots.length,
+          cropTop: rawStream.crop ? rawStream.crop.topPx : 0,
+          cropBottom: 0,
+        },
+      },
+      zip: Boolean(exportOpts.zip),
+      noOpen: E2E_MODE,
+    });
+    await saver.begin();
+    rawStream.saver = saver;
+    activeSaver = saver;
+    appendRunLog('已开始边采集边保存：之后每截到一屏就保存一张' + (rawStream.crop ? '（只裁掉手机顶部状态栏）。' : '。'));
+    return saver;
+  }
+
+  async function rawStreamSaveShot(item) {
+    const saver = rawStream.saver;
+    if (!saver) return;
+    const shot = item && item.shot ? item.shot : item;
+    const img = await loadImage(shotUrl(sid, shot.id));
+    try {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      const top = rawStream.crop ? Math.max(0, Math.min(Math.round(rawStream.crop.topPx), Math.max(0, h - 2))) : 0;
+      const bot = h;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = bot - top;
+      canvas.getContext('2d').drawImage(img, 0, top, w, bot - top, 0, 0, w, bot - top);
+      await saver.addPage(rawStream.savedCount, canvas);
+      releaseCanvas(canvas);
+      rawStream.savedCount += 1;
+      capture.savedShots = rawStream.savedCount;
+      if (!rawStream.lastLogAt || Date.now() - rawStream.lastLogAt > 1500) {
+        rawStream.lastLogAt = Date.now();
+        updateRunningPhase(`已截取 ${shots.length} 屏 · 已保存 ${rawStream.savedCount} 张（边采集边保存）`);
+        updateRunningUI();
+      }
+    } finally {
+      if (img && typeof img.close === 'function') img.close();
+    }
+  }
+
+  async function rawStreamFeed(shot) {
+    if (!rawStream.active || rawStream.unsupported) return;
+    try {
+      if (!rawStream.saver) await rawStreamEnsureSaver();
+      if (!rawStream.saver) return;
+      await rawStreamSaveShot({ shot });
+    } catch (error) {
+      appendRunLog('边采集边保存失败，将在结束后改为一次性保存（' + ((error && error.message) || error) + '）。');
+      rawStream.unsupported = true;
+      if (rawStream.saver) {
+        await rawStream.saver.abort(true).catch(() => {});
+        rawStream.saver = null;
+        activeSaver = null;
+      }
+    }
+  }
+
+  async function rawStreamFinish() {
+    if (!rawStream.active || rawStream.unsupported || !rawStream.saver) {
+      rawStream.active = false;
+      return saveRawShots();
+    }
+    try {
+      const frameH = (shots[0] && shots[0].height) || 0;
+      const finished = await rawStream.saver.finish({
+        reverse: true,
+        meta: {
+          stats: {
+            shots: shots.length,
+            cropTop: rawStream.crop ? rawStream.crop.topPx : 0,
+            cropBottom: 0,
+          },
+        },
+      });
+      activeSaver = null;
+      rawStream.active = false;
+      saved = {
+        dir: (finished && finished.dir) || '',
+        zip: (finished && finished.zip) || '',
+        pageCount: (finished && finished.pageCount) || rawStream.savedCount,
+      };
+      const previews = shots.slice(0, 60).map((shot, index) => ({
+        src: (E2E_MODE && shot.dataUrl) || shotUrl(sid, shot.id),
+        label: pad3(index + 1) + ' 页',
+      }));
+      result = {
+        pages: previews,
+        pageCount: saved.pageCount,
+        masterH: null,
+        overlap: capture.overlaps.length ? average(capture.overlaps) : null,
+        elapsed: capture.elapsed || Date.now() - capture.startedAt,
+        stopReason: capture.stopReason,
+        mode: 'raw',
+        cropped: Boolean(rawStream.crop),
+        saved,
+      };
+      appendRecord({
+        name: saved.dir ? saved.dir.split('\\').pop() : buildFolderName(),
+        contact: exportOpts.contact || '',
+        method: '手机截图',
+        pageCount: saved.pageCount,
+        dir: saved.dir,
+        zip: saved.zip,
+      });
+      busy = null;
+      procTitle = '正在拼接长图';
+      ctx.clearLeaveGuard && ctx.clearLeaveGuard();
+      renderResult();
+      toast(
+        '已保存 ' + saved.pageCount + ' 张每屏截图' + (rawStream.crop ? '（只裁掉手机顶部状态栏）' : ''),
+        'success',
+      );
+    } catch (error) {
+      if (rawStream.saver) await rawStream.saver.abort(true).catch(() => {});
+      rawStream.saver = null;
+      activeSaver = null;
+      rawStream.active = false;
+      appendRunLog('边采集边保存收尾失败，改为一次性保存（' + ((error && error.message) || error) + '）。');
+      return saveRawShots();
+    }
+  }
+
   async function saveRawShots() {
     try {
       const previews = shots.map((shot, index) => ({
@@ -1697,10 +1932,10 @@ async function imageIsNearlyBlack(url, threshold = 6) {
       }));
       const useE2E = E2E_MODE && (!sid || sid === E2E_SHOT_SID);
 
-      /* 真机「只保存每屏截图」：若开启了自动裁剪，先识别状态栏/标题栏/输入框，逐屏裁切后流式保存。 */
+      /* 真机「只保存每屏截图」：只裁掉顶部系统状态栏，逐屏保存。 */
       if (!useE2E && settings().crop_status_input !== false && shots.length) {
         const modules = await loadEngine();
-        if (modules.adbcap && typeof modules.adbcap.detectCropForSession === 'function') {
+        if (modules) {
           busy = 'saving';
           cancelled = false;
           stopRequested = false;
@@ -1711,8 +1946,8 @@ async function imageIsNearlyBlack(url, threshold = 6) {
           renderProcessing();
           let saver = null;
           try {
-            const crop = await modules.adbcap.detectCropForSession(sid, shots);
-            if (crop && crop.botPx - crop.topPx > 120) {
+            const crop = normalizeRawCrop({ topPx: Number(capture.statusBarPx) || 0 }, (shots[0] && shots[0].height) || 0);
+            if (crop && crop.topPx > 0) {
               procPhase = '正在裁切并保存每屏截图…';
               updateProcessing();
               saver = new PageSaver({
@@ -1721,7 +1956,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
                   method: '手机截图（每屏截图）',
                   range: '从最新消息到更早记录',
                   folderName: buildFolderName(),
-                  stats: { shots: shots.length, cropTop: crop.topPx, cropBottom: crop.botPx },
+                  stats: { shots: shots.length, cropTop: crop.topPx, cropBottom: 0 },
                 },
                 zip: Boolean(exportOpts.zip),
                 noOpen: E2E_MODE,
@@ -1737,7 +1972,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
                   const w = img.naturalWidth || img.width;
                   const h = img.naturalHeight || img.height;
                   const top = Math.max(0, Math.min(Math.round(crop.topPx), Math.max(0, h - 2)));
-                  const bot = Math.max(top + 1, Math.min(Math.round(crop.botPx), h));
+                  const bot = h;
                   const canvas = document.createElement('canvas');
                   canvas.width = w;
                   canvas.height = bot - top;
@@ -1782,7 +2017,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
               procTitle = '正在拼接长图';
               ctx.clearLeaveGuard && ctx.clearLeaveGuard();
               renderResult();
-              toast(finished.message || '已保存每屏截图（已裁掉状态栏与输入框）', 'success');
+              toast(finished.message || '已保存每屏截图（只裁掉手机顶部状态栏）', 'success');
               return;
             }
             if (cancelled) {
@@ -1969,8 +2204,8 @@ async function imageIsNearlyBlack(url, threshold = 6) {
         h('h2', { class: 'result-title' }, isRaw ? '截图已保存' : '导出完成'),
         h('p', { class: 'result-sub' }, (isRaw
           ? (result.cropped
-            ? `共 ${result.pageCount} 张截图，已裁掉状态栏与输入框、未拼接（相邻约 20%～30% 重叠）`
-            : `共 ${result.pageCount} 张截图，未裁剪、未拼接（相邻约 20%～30% 重叠）`)
+            ? `共 ${result.pageCount} 张截图，只裁掉手机顶部状态栏、未拼接（相邻约 15%～20% 重叠）`
+            : `共 ${result.pageCount} 张截图，未裁剪、未拼接（相邻约 15%～20% 重叠）`)
           : `共生成 ${result.pageCount} 页截图`)
           + (exportOpts.contact ? `，导出对象：${exportOpts.contact}` : '')
           + (saved && saved.dir ? '，已自动保存到电脑。' : ''))));
@@ -1981,8 +2216,8 @@ async function imageIsNearlyBlack(url, threshold = 6) {
         kind: 'warn',
         title: '当前是每屏截图',
         message: result.cropped
-          ? '保存的是每一屏截图（已裁掉顶部状态栏/标题栏与底部输入框，相邻保留约 20%～30% 重叠）；这是默认模式，也可以在导出选项里打开「自动拼接成长图」重新导出长图。'
-          : '保存的是每一屏未经裁剪、未拼接的截图（相邻保留约 20%～30% 重叠）；这是默认模式，也可以在导出选项里打开「自动拼接成长图」重新导出长图。',
+          ? '保存的是每一屏截图（只裁掉手机顶部状态栏，保留微信标题栏与输入框，相邻保留约 15%～20% 重叠）；这是默认模式，也可以在导出选项里打开「自动拼接成长图」重新导出长图。'
+          : '保存的是每一屏未经裁剪、未拼接的截图（相邻保留约 15%～20% 重叠）；这是默认模式，也可以在导出选项里打开「自动拼接成长图」重新导出长图。',
       }) : null);
 
     const savedRow = saved && saved.dir
@@ -1999,7 +2234,7 @@ async function imageIsNearlyBlack(url, threshold = 6) {
       h('div', { class: 'result-actions' }, ...actionButtons),
       h('p', { class: 'result-hint' }, isRaw
         ? (result.cropped
-          ? '每屏截图已裁掉状态栏与输入框，按聊天时间从旧到新编号保存在电脑上。'
+          ? '每屏截图已裁掉手机顶部状态栏（保留标题栏与输入框），按聊天时间从旧到新编号保存在电脑上。'
           : '每屏截图已按聊天时间从旧到新编号保存在电脑上，可随时再导入其他工具处理。')
         : '截图在生成时已自动保存到电脑，按聊天时间从旧到新编号。'));
 
